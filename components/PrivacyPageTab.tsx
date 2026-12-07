@@ -273,12 +273,6 @@ export default function PrivacyPageTab() {
 
   const fetchPrivacyConfig = async () => {
     try {
-      // First read local storage for immediate offline-safe hydration
-      const cached = localStorage.getItem('phulwari_privacy_config')
-      if (cached) {
-        try { setConfig(JSON.parse(cached)) } catch (_) {}
-      }
-
       const { data, error } = await supabase
         .from('privacy_page_config')
         .select('*')
@@ -292,27 +286,18 @@ export default function PrivacyPageTab() {
             .upsert(DEFAULT_PRIVACY_DATA)
             .select()
             .single()
-          if (seeded) {
-            setConfig(seeded)
-            try { localStorage.setItem('phulwari_privacy_config', JSON.stringify(seeded)) } catch (_) {}
-          }
-        } else if (!cached) {
+          if (seeded) setConfig(seeded)
+        } else {
+          console.error('Error loading Privacy config:', error.message)
           setConfig(DEFAULT_PRIVACY_DATA)
         }
       } else if (data) {
         const highlightColor = data.contact_info?.title_highlight_color || data.title_highlight_color || '#3D8BFF'
-        const enriched = { ...data, title_highlight_color: highlightColor }
-        setConfig(enriched)
-        try { localStorage.setItem('phulwari_privacy_config', JSON.stringify(enriched)) } catch (_) {}
+        setConfig({ ...data, title_highlight_color: highlightColor })
       }
     } catch (err) {
       console.error('Error loading Privacy config:', err)
-      const cached = localStorage.getItem('phulwari_privacy_config')
-      if (cached) {
-        try { setConfig(JSON.parse(cached)) } catch (_) {}
-      } else {
-        setConfig(DEFAULT_PRIVACY_DATA)
-      }
+      setConfig(DEFAULT_PRIVACY_DATA)
     } finally {
       setLoading(false)
     }
@@ -349,23 +334,18 @@ export default function PrivacyPageTab() {
         updated_at: new Date().toISOString()
       }
 
-      // Always save to localStorage first
-      try { localStorage.setItem('phulwari_privacy_config', JSON.stringify(payload)) } catch (_) {}
-
       const { error } = await supabase
         .from('privacy_page_config')
         .upsert(payload)
 
-      if (error) {
-        console.warn('Database save warning (saved locally):', error.message)
-      }
+      if (error) throw error
       setMessage('Privacy Policy page saved and published successfully!')
       if (iframeRef.current) {
         iframeRef.current.src = getRefreshedUrl(previewUrl)
       }
       setTimeout(() => setMessage(''), 3500)
     } catch (err: any) {
-      setMessage(`Saved locally! Notice: ${err.message}`)
+      setMessage(`Error saving Privacy Policy: ${err.message}`)
     } finally {
       setSaving(false)
     }

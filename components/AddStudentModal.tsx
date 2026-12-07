@@ -119,6 +119,7 @@ export default function AddStudentModal({
     try {
       const supabase = createClient()
       const { data, error } = await supabase.from('batches').insert([newBatchObj]).select()
+      if (error) throw error
       const insertedObj = (data && data.length > 0) ? data[0] : newBatchObj
 
       if (setBatches) {
@@ -170,19 +171,16 @@ export default function AddStudentModal({
     const emoji = newCatEmoji
     const newCat = { name, emoji }
 
-    const updated = [...categories, newCat]
-    setCategories(updated)
-    try { localStorage.setItem('phulwari_admin_categories', JSON.stringify(updated)) } catch (e) {}
-    setNewCatName('')
-
     try {
       const supabase = createClient()
       const { data, error } = await supabase.from('categories').insert([newCat]).select()
-      if (!error && data && data.length > 0) {
-        setCategories((prev: any[]) => prev.map(c => c.name === name ? data[0] : c))
-      }
-    } catch (e) {
+      if (error) throw error
+      const saved = (data && data.length > 0) ? data[0] : newCat
+      setCategories((prev: any[]) => [...prev, saved])
+      setNewCatName('')
+    } catch (e: any) {
       console.error(e)
+      alert(`❌ Could not add category: ${e?.message || 'Database error'}`)
     }
   }
 
@@ -191,37 +189,39 @@ export default function AddStudentModal({
     const name = updatedName.trim()
     const emoji = updatedEmoji
 
-    setCategories((prev: any[]) => prev.map(c => (catId && c.id === catId) || (!catId && c.name === name) ? { ...c, name, emoji } : c))
-    setEditingCatId(null)
-
     try {
       const supabase = createClient()
       if (catId) {
-        await supabase.from('categories').update({ name, emoji }).eq('id', catId)
+        const { error } = await supabase.from('categories').update({ name, emoji }).eq('id', catId)
+        if (error) throw error
       } else {
-        await supabase.from('categories').update({ name, emoji }).eq('name', name)
+        const { error } = await supabase.from('categories').update({ name, emoji }).eq('name', name)
+        if (error) throw error
       }
-    } catch (e) {
+      setCategories((prev: any[]) => prev.map(c => (catId && c.id === catId) || (!catId && c.name === name) ? { ...c, name, emoji } : c))
+      setEditingCatId(null)
+    } catch (e: any) {
       console.error(e)
+      alert(`❌ Could not update category: ${e?.message || 'Database error'}`)
     }
   }
 
   const handleDeleteCategory = async (cat: any) => {
     if (!confirm(`Are you sure you want to delete category "${cat.name}"?`)) return
 
-    const updated = categories.filter(c => c.name !== cat.name)
-    setCategories(updated)
-    try { localStorage.setItem('phulwari_admin_categories', JSON.stringify(updated)) } catch (e) {}
-
     try {
       const supabase = createClient()
       if (cat.id) {
-        await supabase.from('categories').delete().eq('id', cat.id)
+        const { error } = await supabase.from('categories').delete().eq('id', cat.id)
+        if (error) throw error
       } else {
-        await supabase.from('categories').delete().eq('name', cat.name)
+        const { error } = await supabase.from('categories').delete().eq('name', cat.name)
+        if (error) throw error
       }
-    } catch (e) {
+      setCategories((prev: any[]) => prev.filter(c => c.name !== cat.name))
+    } catch (e: any) {
       console.error(e)
+      alert(`❌ Could not delete category: ${e?.message || 'Database error'}`)
     }
   }
 

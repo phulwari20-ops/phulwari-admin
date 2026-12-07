@@ -401,7 +401,6 @@ export default function FeesTab({
       if (data) {
         const updated = [...feeHeads, data[0]]
         setFeeHeads(updated)
-        localStorage.setItem('phulwari_fee_heads', JSON.stringify(updated))
         setNewHeadName('')
         setNewHeadAmount('')
       }
@@ -433,7 +432,6 @@ export default function FeesTab({
       if (error) throw error
       const updated = feeHeads.map(h => h.id === id ? { ...h, ...updates } : h)
       setFeeHeads(updated)
-      localStorage.setItem('phulwari_fee_heads', JSON.stringify(updated))
       setEditingHeadId(null)
     } catch (err: any) {
       alert(`Error updating fee head: ${err.message}`)
@@ -452,7 +450,6 @@ export default function FeesTab({
       if (error) throw error
       const updated = feeHeads.filter(h => h.id !== id)
       setFeeHeads(updated)
-      localStorage.setItem('phulwari_fee_heads', JSON.stringify(updated))
     } catch (err: any) {
       alert(`Error deleting fee head: ${err.message}`)
     } finally {

@@ -12,7 +12,7 @@ interface AttendanceTabProps {
   attendanceDate: string;
   setAttendanceDate: (d: string) => void;
   setActiveTab: (tab: any) => void;
-  handleMarkAttendance: (studentId: string, date: string, status: any, className: string, classTime: string, leaveReason?: string) => void;
+  handleMarkAttendance: (studentId: string, date: string, status: any, className: string, classTime: string, leaveReason?: string) => Promise<boolean> | void;
   searchQuery: string;
   batchSchedules: any[];
   studentCustomSchedules: any[];
@@ -326,14 +326,23 @@ export default function AttendanceTab({
     );
   };
 
+  // Helper to compare dates safely (handles both YYYY-MM-DD and ISO timestamps)
+  const sameDate = (d1: any, d2: any) => String(d1 || '').slice(0, 10) === String(d2 || '').slice(0, 10);
+
   // Find all attendance records for attendanceDate that are unscheduled / additional sessions
   const unscheduledAttendanceRecords = attendance.filter((a: any) => {
-    if (a.date !== attendanceDate) return false;
+    if (!sameDate(a.date, attendanceDate)) return false;
+    // Records created from Calendar ("General") represent the student's daily/scheduled status, not an extra session,
+    // when the student already has a scheduled slot on this day.
+    const isGeneralMarker = (a.class_name || '').trim().toLowerCase() === 'general';
+    if (isGeneralMarker && attendanceItems.some(item => item.student.id === a.student_id)) {
+      return false;
+    }
     return !isScheduledSession(a.student_id, a.class_name || '', a.class_time || '');
   });
 
   // Handle adding an unscheduled attendance record with strict duplicate prevention
-  const handleAddUnscheduledSession = () => {
+  const handleAddUnscheduledSession = async () => {
     setExtraDuplicateError('');
     setExtraSuccessMsg('');
 
@@ -365,7 +374,7 @@ export default function AttendanceTab({
     // Exact Duplicate Prevention: check if Student + Date + Time + Activity already exists
     const duplicateInDb = attendance.some((a: any) =>
       a.student_id === selectedStudentForExtra.id &&
-      a.date === attendanceDate &&
+      sameDate(a.date, attendanceDate) &&
       (a.class_name || '').trim().toLowerCase() === finalActivity.toLowerCase() &&
       isMatchingTime(a.class_time, finalTime)
     );
@@ -383,8 +392,8 @@ export default function AttendanceTab({
       return;
     }
 
-    // Mark attendance
-    handleMarkAttendance(
+    // Mark attendance in backend and only show success once DB confirms
+    const ok = await handleMarkAttendance(
       selectedStudentForExtra.id,
       attendanceDate,
       extraStatus,
@@ -393,10 +402,12 @@ export default function AttendanceTab({
       extraStatus === 'leave' ? 'Extra Session Leave' : undefined
     );
 
-    setExtraSuccessMsg(`Recorded ${extraStatus.toUpperCase()} for ${selectedStudentForExtra.full_name} (${finalActivity})!`);
-    setSelectedStudentForExtra(null);
-    setUnscheduledSearch('');
-    setTimeout(() => setExtraSuccessMsg(''), 4000);
+    if (ok !== false) {
+      setExtraSuccessMsg(`Recorded ${extraStatus.toUpperCase()} for ${selectedStudentForExtra.full_name} (${finalActivity})!`);
+      setSelectedStudentForExtra(null);
+      setUnscheduledSearch('');
+      setTimeout(() => setExtraSuccessMsg(''), 4000);
+    }
   };
 
   return (
@@ -599,14 +610,20 @@ export default function AttendanceTab({
             const norm = (s: any) => (s || '').toString().trim().toLowerCase();
             const currentAtt = attendance.find(
               (a: any) => a.student_id === item.student.id && 
-                          a.date === attendanceDate && 
+                          sameDate(a.date, attendanceDate) && 
                           norm(a.class_name) === norm(item.class_name) && 
                           norm(a.class_time) === norm(item.class_time)
             ) || attendance.find(
               (a: any) => a.student_id === item.student.id && 
-                          a.date === attendanceDate && 
+                          sameDate(a.date, attendanceDate) && 
                           norm(a.class_name) === norm(item.class_name)
+            ) || attendance.find(
+              (a: any) => a.student_id === item.student.id && 
+                          sameDate(a.date, attendanceDate) && 
+                          (!a.class_name || norm(a.class_name) === 'general')
             );
+            const targetClassName = currentAtt?.class_name || item.class_name;
+            const targetClassTime = currentAtt?.class_time || item.class_time;
             const currentStatus = currentAtt?.status || 'unmarked';
             const classesLeft = (liveStudent.classes_total || 12) - (liveStudent.classes_consumed || 0);
 
@@ -641,7 +658,7 @@ export default function AttendanceTab({
                   {/* P Button */}
                   <button
                     disabled={isHoliday}
-                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'present' ? 'unmarked' : 'present', item.class_name, item.class_time)}
+                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'present' ? 'unmarked' : 'present', targetClassName, targetClassTime)}
                     className={`h-8 px-2.5 rounded-xl text-xs font-black transition-all transform active:scale-95 cursor-pointer flex items-center gap-1 ${
                       currentStatus === 'present'
                         ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 scale-105 border border-emerald-400 ring-2 ring-emerald-500/20'
@@ -655,7 +672,7 @@ export default function AttendanceTab({
                   {/* A Button */}
                   <button
                     disabled={isHoliday}
-                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'absent' ? 'unmarked' : 'absent', item.class_name, item.class_time)}
+                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'absent' ? 'unmarked' : 'absent', targetClassName, targetClassTime)}
                     className={`h-8 px-2.5 rounded-xl text-xs font-black transition-all transform active:scale-95 cursor-pointer flex items-center gap-1 ${
                       currentStatus === 'absent'
                         ? 'bg-rose-600 text-white shadow-md shadow-rose-600/30 scale-105 border border-rose-400 ring-2 ring-rose-500/20'
@@ -669,7 +686,7 @@ export default function AttendanceTab({
                   {/* HD Button */}
                   <button
                     disabled={isHoliday}
-                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'halfday' ? 'unmarked' : 'halfday', item.class_name, item.class_time)}
+                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'halfday' ? 'unmarked' : 'halfday', targetClassName, targetClassTime)}
                     className={`h-8 px-2 rounded-xl text-xs font-black transition-all transform active:scale-95 cursor-pointer flex items-center gap-1 ${
                       currentStatus === 'halfday'
                         ? 'bg-amber-500 text-white shadow-md shadow-amber-500/30 scale-105 border border-amber-300 ring-2 ring-amber-500/20'
@@ -683,7 +700,7 @@ export default function AttendanceTab({
                   {/* L Button */}
                   <button
                     disabled={isHoliday}
-                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'leave' ? 'unmarked' : 'leave', item.class_name, item.class_time, 'Leave')}
+                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'leave' ? 'unmarked' : 'leave', targetClassName, targetClassTime, 'Leave')}
                     className={`h-8 px-2.5 rounded-xl text-xs font-black transition-all transform active:scale-95 cursor-pointer flex items-center gap-1 ${
                       currentStatus === 'leave'
                         ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 scale-105 border border-blue-400 ring-2 ring-blue-500/20'
@@ -697,7 +714,7 @@ export default function AttendanceTab({
                   {/* H Button */}
                   <button
                     disabled={isHoliday}
-                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'holiday' ? 'unmarked' : 'holiday', item.class_name, item.class_time, 'Student Holiday')}
+                    onClick={() => handleMarkAttendance(item.student.id, attendanceDate, currentStatus === 'holiday' ? 'unmarked' : 'holiday', targetClassName, targetClassTime, 'Student Holiday')}
                     className={`h-8 px-2.5 rounded-xl text-xs font-black transition-all transform active:scale-95 cursor-pointer flex items-center gap-1 ${
                       currentStatus === 'holiday'
                         ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 scale-105 border border-purple-400 ring-2 ring-purple-500/20'

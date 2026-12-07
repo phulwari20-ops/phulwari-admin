@@ -147,10 +147,8 @@ export default function BlogsTab({
       setBlogs(data || []);
     } catch (err: any) {
       console.error('Error fetching blogs:', err);
-      setErrorMsg(err.message || 'Blogs table may not exist yet in Supabase.');
-      // Local fallback to keep UI functional
-      const local = localStorage.getItem('phulwari_blogs_fallback');
-      if (local) setBlogs(JSON.parse(local));
+      setErrorMsg(err.message || 'Failed to load blogs from database.');
+      setBlogs([]);
     } finally {
       setLoading(false);
     }
@@ -238,16 +236,7 @@ export default function BlogsTab({
       fetchBlogs();
     } catch (err: any) {
       console.error('Failed to save blog:', err);
-      // Local storage fallback
-      const updatedList = editingBlog 
-        ? blogs.map(b => b.id === editingBlog.id ? { ...b, ...dbPayload } : b)
-        : [{ id: `b-${Date.now()}`, ...dbPayload, views: 0, created_at: new Date().toISOString() }, ...blogs];
-      
-      setBlogs(updatedList);
-      localStorage.setItem('phulwari_blogs_fallback', JSON.stringify(updatedList));
-      alert(`Saved in local memory. (DB Note: ${err.message})`);
-      setEditingBlog(null);
-      setActiveSubTab('list');
+      alert(`❌ Failed to save blog to database: ${err.message || 'Unknown error'}`);
     }
   };
 
@@ -259,9 +248,7 @@ export default function BlogsTab({
       if (error) throw error;
       fetchBlogs();
     } catch (err: any) {
-      const updated = blogs.filter(b => b.id !== id);
-      setBlogs(updated);
-      localStorage.setItem('phulwari_blogs_fallback', JSON.stringify(updated));
+      alert(`❌ Failed to delete blog from database: ${err.message || 'Unknown error'}`);
     }
   };
 

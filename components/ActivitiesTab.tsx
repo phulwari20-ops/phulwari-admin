@@ -278,31 +278,11 @@ export default function ActivitiesTab({ mode = 'activities' }: ActivitiesTabProp
           videos: a.videos || [],
         }))
         setActivities(formatted as ActivityRecord[])
-        try {
-          localStorage.setItem('phulwari_admin_activities', JSON.stringify(formatted))
-        } catch (_) {}
       } else {
-        const saved = localStorage.getItem('phulwari_admin_activities')
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved).filter((a: any) => 
-              a.slug !== 'activity-4984' && 
-              a.slug !== 'new-activity-1160' && 
-              !a.id?.startsWith('activity-4984')
-            )
-            setActivities(parsed)
-          } catch (_) {}
-        }
+        setActivities([])
       }
     } catch (err: any) {
       console.error('Error loading activities:', err)
-      const saved = localStorage.getItem('phulwari_admin_activities')
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved)
-          setActivities(parsed)
-        } catch (_) {}
-      }
       setErrorMessage(err?.message || 'Failed to load activities from database')
     } finally {
       setLoading(false)
@@ -388,15 +368,6 @@ export default function ActivitiesTab({ mode = 'activities' }: ActivitiesTabProp
           )
         )
       }
-
-      try {
-        localStorage.setItem(
-          'phulwari_admin_activities',
-          JSON.stringify(
-            activities.map((a) => (a.id === selectedId ? { ...a, ...savedData } : a))
-          )
-        )
-      } catch (_) {}
 
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 4000)
@@ -797,27 +768,20 @@ export default function ActivitiesTab({ mode = 'activities' }: ActivitiesTabProp
     const displayName = target?.badge_text || target?.h1 || id
     if (!confirm(`Are you sure you want to delete "${displayName}"? This will remove it from the website.`)) return
 
-    // Optimistically update local state & localStorage
-    const remaining = activities.filter((a) => a.id !== id && a.slug !== id && (target?.slug ? a.slug !== target.slug : true))
-    setActivities(remaining)
-    if (selectedId === id || (target && selectedId === target.id)) {
-      setSelectedId(remaining.length > 0 ? remaining[0].id : null)
-    }
-    try {
-      localStorage.setItem('phulwari_admin_activities', JSON.stringify(remaining))
-    } catch (_) {}
-
     try {
       const supabase = createClient()
       const targetSlug = target?.slug || id
-      await supabase.from('activity_pages').delete().or(`id.eq.${id},slug.eq.${targetSlug}`)
-      try {
-        await fetch(`/api/activities?id=${id}&slug=${targetSlug}`, { method: 'DELETE' })
-      } catch (_) {}
+      const { error } = await supabase.from('activity_pages').delete().or(`id.eq.${id},slug.eq.${targetSlug}`)
+      if (error) throw error
+
+      const remaining = activities.filter((a) => a.id !== id && a.slug !== id && (target?.slug ? a.slug !== target.slug : true))
+      setActivities(remaining)
+      if (selectedId === id || (target && selectedId === target.id)) {
+        setSelectedId(remaining.length > 0 ? remaining[0].id : null)
+      }
     } catch (err: any) {
       console.error('Delete sync error:', err)
-      const errorText = err?.message || err?.error_description || (typeof err === 'string' ? err : JSON.stringify(err))
-      console.warn('Activity delete note:', errorText)
+      alert(`❌ Failed to delete activity from database: ${err?.message || 'Unknown error'}`)
     }
   }
 

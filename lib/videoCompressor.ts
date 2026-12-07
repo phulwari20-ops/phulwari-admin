@@ -125,11 +125,13 @@ export async function compressVideo(
   }
 
   return new Promise((resolve) => {
+    const url = URL.createObjectURL(videoFile);
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
     video.setAttribute('muted', '');
     video.setAttribute('playsinline', '');
+    video.src = url;
     // Watchdog: If browser/Maya OS cannot decode this video codec, fall back after 6 seconds
     const metadataTimeout = setTimeout(() => {
       console.warn('Video metadata loading timed out. Using original file directly.');
@@ -352,6 +354,7 @@ export async function compressVideo(
     };
 
     video.onerror = () => {
+      clearTimeout(metadataTimeout);
       URL.revokeObjectURL(url);
       resolve({
         file: videoFile,

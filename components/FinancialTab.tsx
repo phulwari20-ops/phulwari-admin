@@ -39,7 +39,7 @@ interface FinancialTabProps {
   batches?: any[]
   teachers: any[]
   teacherPayments: any[]
-  loadAllAdminData: () => Promise<void>
+  loadAllAdminData: (force?: boolean) => Promise<void>
 }
 
 export default function FinancialTab({
@@ -71,67 +71,22 @@ export default function FinancialTab({
     const fetchLedgerFromDB = async () => {
       try {
         const supabase = createClient()
-        const { data: ledgerData } = await supabase.from('financial_ledger').select('*').order('date', { ascending: false })
-        if (ledgerData && ledgerData.length > 0) {
-          const incs = ledgerData.filter((d: any) => d.type === 'Income').map((lg: any) => ({
-            id: lg.id,
-            date: lg.date,
-            type: 'Income',
-            category_name: lg.category_name || lg.fee_head || 'Income',
-            subcategory_name: lg.subcategory_name || '',
-            amount: Number(lg.amount) || 0,
-            payment_mode: lg.payment_mode || 'Cash',
-            reference_no: lg.reference_no || lg.receipt_no || '',
-            description: lg.description || '',
-            student_name: lg.student_name || '',
-            added_by: lg.added_by || 'Admin',
-            is_auto: false
-          }))
-          const exps = ledgerData.filter((d: any) => d.type === 'Expense').map((lg: any) => ({
-            id: lg.id,
-            date: lg.date,
-            type: 'Expense',
-            category_name: lg.category_name || 'Expense',
-            subcategory_name: lg.subcategory_name || '',
-            amount: Number(lg.amount) || 0,
-            payment_mode: lg.payment_mode || 'Cash',
-            reference_no: lg.reference_no || '',
-            vendor_name: lg.vendor_name || lg.teacher_name || '',
-            description: lg.description || '',
-            added_by: lg.added_by || 'Admin',
-            is_auto: false
-          }))
-          setManualIncomes(incs)
-          setManualExpenses(exps)
-          return
-        }
-
-        const toSafePromise = (builder: any) => new Promise(res => {
-          try {
-            if (builder && typeof builder.then === 'function') {
-              builder.then((r: any) => res(r?.error ? { data: null } : r), () => res({ data: null }))
-            } else res({ data: null })
-          } catch (e) { res({ data: null }) }
-        })
-
-        const [incRes, expRes]: any[] = await Promise.all([
-          toSafePromise(supabase.from('incomes').select('*').order('date', { ascending: false })),
-          toSafePromise(supabase.from('expenses').select('*').order('date', { ascending: false }))
+        const [incRes, expRes] = await Promise.all([
+          supabase.from('incomes').select('*').order('date', { ascending: false }),
+          supabase.from('expenses').select('*').order('date', { ascending: false })
         ])
-        if (incRes?.data && incRes.data.length > 0) {
+
+        if (incRes.error) console.error('Error fetching incomes:', incRes.error.message)
+        if (expRes.error) console.error('Error fetching expenses:', expRes.error.message)
+
+        if (incRes.data) {
           setManualIncomes(incRes.data.map((i: any) => ({ ...i, type: 'Income', is_auto: false })))
         }
-        if (expRes?.data && expRes.data.length > 0) {
+        if (expRes.data) {
           setManualExpenses(expRes.data.map((e: any) => ({ ...e, type: 'Expense', is_auto: false })))
         }
       } catch (err) {
         console.error('Failed fetching ledger from DB:', err)
-        try {
-          const savedIncs = localStorage.getItem('phulwari_manual_incomes')
-          const savedExps = localStorage.getItem('phulwari_manual_expenses')
-          if (savedIncs) setManualIncomes(JSON.parse(savedIncs))
-          if (savedExps) setManualExpenses(JSON.parse(savedExps))
-        } catch (e) {}
       }
     }
 
@@ -356,17 +311,11 @@ export default function FinancialTab({
       is_auto: false
     }
 
-    setManualIncomes(prev => {
-      const updated = [newInc, ...prev]
-      try { localStorage.setItem('phulwari_manual_incomes', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-
     try {
       const supabase = createClient()
-      await supabase.from('financial_ledger').insert([{
+      const { error: incErr } = await supabase.from('incomes').insert([{
+        id: newInc.id,
         date: newInc.date,
-        type: 'Income',
         category_name: newInc.category_name,
         subcategory_name: newInc.subcategory_name,
         amount: newInc.amount,
@@ -376,23 +325,26 @@ export default function FinancialTab({
         description: newInc.description,
         added_by: newInc.added_by
       }])
+      if (incErr) throw incErr
 
+      // Sync summary row to financial_ledger using valid schema columns
       try {
-        await supabase.from('incomes').insert([{
-          id: newInc.id,
+        await supabase.from('financial_ledger').insert([{
           date: newInc.date,
-          category_name: newInc.category_name,
-          subcategory_name: newInc.subcategory_name,
+          type: 'Income',
           amount: newInc.amount,
           payment_mode: newInc.payment_mode,
           reference_no: newInc.reference_no,
-          student_name: newInc.student_name,
-          description: newInc.description,
+          description: `${newInc.category_name}${newInc.description ? ` - ${newInc.description}` : ''}`,
           added_by: newInc.added_by
         }])
-      } catch (e) {}
-    } catch (err) {
+      } catch (_) {}
+
+      setManualIncomes(prev => [newInc, ...prev])
+    } catch (err: any) {
       console.error('DB income insert error:', err)
+      alert(`❌ Failed to save income to database: ${err?.message || 'Unknown error'}`)
+      return
     }
 
     setIsIncomeModalOpen(false)
@@ -408,7 +360,7 @@ export default function FinancialTab({
       student_name: '',
       added_by: 'Admin'
     })
-    loadAllAdminData()
+    loadAllAdminData(true)
   }
 
   const handleAddManualExpense = async (e: React.FormEvent) => {
@@ -437,17 +389,11 @@ export default function FinancialTab({
       is_auto: false
     }
 
-    setManualExpenses(prev => {
-      const updated = [newExp, ...prev]
-      try { localStorage.setItem('phulwari_manual_expenses', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-
     try {
       const supabase = createClient()
-      await supabase.from('financial_ledger').insert([{
+      const { error: expErr } = await supabase.from('expenses').insert([{
+        id: newExp.id,
         date: newExp.date,
-        type: 'Expense',
         category_name: newExp.category_name,
         subcategory_name: newExp.subcategory_name,
         amount: newExp.amount,
@@ -458,24 +404,28 @@ export default function FinancialTab({
         description: newExp.description,
         added_by: newExp.added_by
       }])
+      if (expErr) throw expErr
 
+      // Sync summary row to financial_ledger using valid schema columns
       try {
-        await supabase.from('expenses').insert([{
-          id: newExp.id,
+        await supabase.from('financial_ledger').insert([{
           date: newExp.date,
-          category_name: newExp.category_name,
-          subcategory_name: newExp.subcategory_name,
+          type: 'Expense',
           amount: newExp.amount,
           payment_mode: newExp.payment_mode,
           reference_no: newExp.reference_no,
           vendor_name: newExp.vendor_name,
           vendor_contact: newExp.vendor_contact,
-          description: newExp.description,
+          description: `${newExp.category_name}${newExp.description ? ` - ${newExp.description}` : ''}`,
           added_by: newExp.added_by
         }])
-      } catch (e) {}
-    } catch (err) {
+      } catch (_) {}
+
+      setManualExpenses(prev => [newExp, ...prev])
+    } catch (err: any) {
       console.error('DB expense insert error:', err)
+      alert(`❌ Failed to save expense to database: ${err?.message || 'Unknown error'}`)
+      return
     }
 
     setIsExpenseModalOpen(false)
@@ -492,7 +442,7 @@ export default function FinancialTab({
       description: '',
       added_by: 'Admin'
     })
-    loadAllAdminData()
+    loadAllAdminData(true)
   }
 
   const exportReportCSV = () => {
@@ -546,16 +496,16 @@ export default function FinancialTab({
           </button>
 
           <button
-            onClick={() => {
-              if (loadAllAdminData) loadAllAdminData()
+            onClick={async () => {
+              if (loadAllAdminData) loadAllAdminData(true)
               try {
                 const supabase = createClient()
-                supabase.from('financial_ledger').select('*').order('date', { ascending: false }).then(({ data }: any) => {
-                  if (data) {
-                    setManualIncomes(data.filter((d: any) => d.type === 'Income').map((lg: any) => ({ ...lg, is_auto: false })))
-                    setManualExpenses(data.filter((d: any) => d.type === 'Expense').map((lg: any) => ({ ...lg, is_auto: false })))
-                  }
-                })
+                const [incRes, expRes] = await Promise.all([
+                  supabase.from('incomes').select('*').order('date', { ascending: false }),
+                  supabase.from('expenses').select('*').order('date', { ascending: false })
+                ])
+                if (incRes.data) setManualIncomes(incRes.data.map((i: any) => ({ ...i, type: 'Income', is_auto: false })))
+                if (expRes.data) setManualExpenses(expRes.data.map((e: any) => ({ ...e, type: 'Expense', is_auto: false })))
               } catch (_) {}
             }}
             className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"

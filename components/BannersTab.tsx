@@ -315,10 +315,6 @@ export default function BannersTab({
         } else if (data && data[0]) {
           const updatedList = (prev: any[]) => prev.map((b: any) => b.id === editingBanner.id ? data[0] : b)
           setBanners(updatedList)
-          try {
-            localStorage.setItem('phulwari_admin_banners', JSON.stringify(banners.map(b => b.id === editingBanner.id ? data[0] : b)))
-            window.dispatchEvent(new Event('storage'))
-          } catch(_) {}
           alert('✅ Banner updated successfully in Supabase DB & Live Website!')
           setIsModalOpen(false)
         }
@@ -328,10 +324,6 @@ export default function BannersTab({
           alert(`Could not save banner to Supabase DB: ${error.message}`)
         } else if (data && data[0]) {
           setBanners(prev => [data[0], ...prev])
-          try {
-            localStorage.setItem('phulwari_admin_banners', JSON.stringify([data[0], ...banners]))
-            window.dispatchEvent(new Event('storage'))
-          } catch(_) {}
           alert('✅ New Banner published successfully to Supabase DB & Live Website!')
           setIsModalOpen(false)
         }

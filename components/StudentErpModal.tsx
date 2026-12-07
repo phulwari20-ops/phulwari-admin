@@ -581,8 +581,13 @@ export default function StudentErpModal({
       }
       try {
         const { error } = await supabase.from('fees').insert([dbRow])
-        if (error) console.error('Fee insert error:', error)
-      } catch(err) { console.error('Fee save failed:', err) }
+        if (error) throw error
+      } catch(err: any) {
+        console.error('Fee save failed:', err)
+        alert(`❌ Failed to save fee transaction: ${err?.message || 'Unknown error'}`)
+        setLoadingSubmit(false)
+        return
+      }
     }
 
     // Update student validity date, classes_total, and total_fee on payment

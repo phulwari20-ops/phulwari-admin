@@ -51,10 +51,8 @@ export default function ReviewsTab({
       setReviews(data || []);
     } catch (err: any) {
       console.error('Error fetching reviews:', err);
-      setErrorMsg(err.message || 'Reviews table may not exist yet in Supabase.');
-      // Local fallback to keep UI functional
-      const local = localStorage.getItem('phulwari_reviews_fallback');
-      if (local) setReviews(JSON.parse(local));
+      setErrorMsg(err.message || 'Failed to load reviews from database.');
+      setReviews([]);
     } finally {
       setLoading(false);
     }
@@ -113,20 +111,7 @@ export default function ReviewsTab({
       fetchReviews();
     } catch (err: any) {
       console.error('Failed to save review:', err);
-      if (editingReview) {
-        const updated = reviews.map(r => r.id === editingReview.id ? { ...r, ...payload } : r);
-        setReviews(updated);
-        localStorage.setItem('phulwari_reviews_fallback', JSON.stringify(updated));
-        alert('Updated in local memory.');
-      } else {
-        const localObj = { id: `r-${Date.now()}`, ...payload, created_at: new Date().toISOString() };
-        const updated = [localObj, ...reviews];
-        setReviews(updated);
-        localStorage.setItem('phulwari_reviews_fallback', JSON.stringify(updated));
-        alert(`Saved in local memory. (DB Note: ${err.message})`);
-      }
-      setIsAddOpen(false);
-      setEditingReview(null);
+      alert(`❌ Failed to save review to database: ${err.message || 'Unknown error'}`);
     }
   };
 
@@ -138,9 +123,7 @@ export default function ReviewsTab({
       if (error) throw error;
       fetchReviews();
     } catch (err: any) {
-      const updated = reviews.filter(r => r.id !== id);
-      setReviews(updated);
-      localStorage.setItem('phulwari_reviews_fallback', JSON.stringify(updated));
+      alert(`❌ Failed to delete review from database: ${err.message || 'Unknown error'}`);
     }
   };
 

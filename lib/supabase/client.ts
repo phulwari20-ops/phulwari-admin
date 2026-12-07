@@ -15,7 +15,18 @@ function createResilientFetch() {
     const forwardToProxy = async () => {
       const u = new URL(urlStr);
       const proxyUrl = `/api/supabase-proxy?path=${encodeURIComponent(u.pathname)}${u.search ? `&${u.search.slice(1)}` : ''}`;
-      return fetch(proxyUrl, init);
+      if (init || !(input instanceof Request)) {
+        return fetch(proxyUrl, init);
+      }
+      const method = input.method || 'GET';
+      const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())
+        ? await input.clone().text()
+        : undefined;
+      return fetch(proxyUrl, {
+        method,
+        headers: input.headers,
+        body,
+      });
     };
 
     // On restricted networks (such as Maya OS / Linux with NIC DNS 164.100.3.1),

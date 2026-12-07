@@ -307,15 +307,7 @@ export default function AdminDashboardPage() {
   // Data states
   const [students, setStudents] = useState<any[]>([])
   // ERP upgrades & enhancements state
-  const [enquiries, setEnquiries] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('phulwari_admin_enquiries')
-        if (cached) return JSON.parse(cached)
-      } catch (_) {}
-    }
-    return []
-  })
+  const [enquiries, setEnquiries] = useState<any[]>([])
   const [loadingEnquiries, setLoadingEnquiries] = useState<boolean>(false)
   const [adminRole, setAdminRole] = useState<'Admin' | 'Staff'>('Admin')
   const [activityPages, setActivityPages] = useState<any[]>([])
@@ -342,15 +334,7 @@ export default function AdminDashboardPage() {
   const [batchSchedules, setBatchSchedules] = useState<any[]>([])
   const [studentCustomSchedules, setStudentCustomSchedules] = useState<any[]>([])
   const [holidays, setHolidays] = useState<any[]>([])
-  const [classes, setClasses] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('phulwari_admin_classes')
-        if (cached) return JSON.parse(cached)
-      } catch (_) {}
-    }
-    return []
-  })
+  const [classes, setClasses] = useState<any[]>([])
 
   // Class Master drives every "which class" dropdown (batch schedules, custom
   // student schedules). Falls back to the built-in list until the `classes`
@@ -381,17 +365,14 @@ export default function AdminDashboardPage() {
     try {
       const supabase = createClient()
       const { data, error } = await supabase.from('categories').insert([{ name: catName, emoji: '🏷️' }]).select()
+      if (error) throw error
       if (data && data.length > 0) {
         setCategories(prev => [...prev.filter((c: any) => (typeof c === 'string' ? c : c.name).toLowerCase() !== catName.toLowerCase()), data[0]])
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save category to DB:', err)
+      alert(`Could not save category to database: ${err?.message || 'Unknown error'}`)
     }
-    setCategories(prev => {
-      const exists = prev.some((c: any) => (typeof c === 'string' ? c : c.name).toLowerCase() === catName.toLowerCase())
-      if (exists) return prev
-      return [...prev, { name: catName, emoji: '🏷️' }]
-    })
   }
   const [incomeCategories, setIncomeCategories] = useState<any[]>([])
   const [expenseCategories, setExpenseCategories] = useState<any[]>([])
@@ -670,19 +651,6 @@ export default function AdminDashboardPage() {
       }
 
       refreshActiveSessions()
-
-      // Optimistic instant hydration from local storage
-      const cachedB = localStorage.getItem('phulwari_admin_batches')
-      if (cachedB) setBatches(JSON.parse(cachedB))
-      const cachedS = localStorage.getItem('phulwari_admin_students')
-      if (cachedS) setStudents(JSON.parse(cachedS))
-      const cachedF = localStorage.getItem('phulwari_admin_fees')
-      if (cachedF) setFees(JSON.parse(cachedF))
-      const cachedT = localStorage.getItem('phulwari_teachers')
-      if (cachedT) setTeachers(JSON.parse(cachedT))
-      const cachedA = localStorage.getItem('phulwari_admin_attendance')
-      if (cachedA) setAttendance(JSON.parse(cachedA))
-      if (cachedB || cachedS) setLoading(false)
     } catch (e) {}
     setAdminAuthChecked(true)
   }, [])
@@ -982,10 +950,10 @@ export default function AdminDashboardPage() {
     } catch (e) {}
   }
 
-  // Load All ERP Data
+  // Load All ERP Data directly from Supabase backend
   useEffect(() => {
-    loadAllAdminData()
-    fetchEnquiries().catch(() => {})
+    loadAllAdminData(true)
+    fetchEnquiries(true).catch(() => {})
   }, [])
 
   // ── Lead Notification & Loud Sound Alert Handlers ──
@@ -1182,9 +1150,46 @@ export default function AdminDashboardPage() {
     }
   }, [])
 
+  const normalizeAttendanceRow = (row: any) => {
+    let st = (row?.status || '').toLowerCase()
+    if (st === 'late') {
+      if (row.leave_reason === 'Leave' || row.remarks?.toLowerCase().includes('leave')) {
+        st = 'leave'
+      } else if (row.leave_reason === 'Half Day' || row.remarks?.toLowerCase().includes('half')) {
+        st = 'halfday'
+      }
+    }
+    const cleanDate = row?.date ? String(row.date).slice(0, 10) : row?.date
+    return { ...row, date: cleanDate, status: st }
+  }
+
+  // Paginate past PostgREST's 1,000-row default limit so recent dates (e.g. Dec 2026) are never truncated.
+  const fetchAllTableRows = async (
+    supabase: any,
+    table: string,
+    orderCol?: string,
+    ascending: boolean = false
+  ): Promise<{ data: any[] | null; error: any }> => {
+    const pageSize = 1000
+    let from = 0
+    const allRows: any[] = []
+    while (true) {
+      let query = supabase.from(table).select('*').range(from, from + pageSize - 1)
+      if (orderCol) {
+        query = query.order(orderCol, { ascending })
+      }
+      const { data, error } = await query
+      if (error) return { data: null, error }
+      if (!data || data.length === 0) break
+      allRows.push(...data)
+      if (data.length < pageSize) break
+      from += pageSize
+    }
+    return { data: allRows, error: null }
+  }
+
   const fetchEnquiries = async (force: boolean = false) => {
-    // Prevent spamming requests faster than 8s unless forced
-    if (!force && Date.now() - lastEnquiriesFetchTime.current < 8000 && enquiries.length > 0) {
+    if (!force && Date.now() - lastEnquiriesFetchTime.current < 3000 && enquiries.length > 0) {
       return
     }
     lastEnquiriesFetchTime.current = Date.now()
@@ -1196,15 +1201,18 @@ export default function AdminDashboardPage() {
         .select('*')
         .order('created_at', { ascending: false })
 
-      if (!error && dbEnquiries) {
+      if (error) {
+        console.error('❌ [ENQUIRIES FETCH ERROR]:', error.message || error)
+        return
+      }
+
+      if (dbEnquiries) {
         if (!initialLeadLoadDoneRef.current) {
-          // Initial mount: record all existing lead IDs so historical leads don't trigger alert storm
           dbEnquiries.forEach((e: any) => {
             if (e?.id) knownLeadIdsRef.current.add(String(e.id))
           })
           initialLeadLoadDoneRef.current = true
         } else {
-          // Detect newly arrived leads from polling
           const newLeads = dbEnquiries.filter((e: any) => e?.id && !knownLeadIdsRef.current.has(String(e.id)))
           if (newLeads.length > 0) {
             newLeads.forEach((nl: any) => {
@@ -1215,34 +1223,28 @@ export default function AdminDashboardPage() {
         }
 
         setEnquiries(dbEnquiries)
-        try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(dbEnquiries)) } catch (_) {}
-      } else {
-        const cached = localStorage.getItem('phulwari_admin_enquiries')
-        if (cached) setEnquiries(JSON.parse(cached))
       }
     } catch (e) {
       console.error('❌ [ENQUIRIES FETCH ERROR]:', e)
-      const cached = localStorage.getItem('phulwari_admin_enquiries')
-      if (cached) {
-        try { setEnquiries(JSON.parse(cached)) } catch (_) {}
-      }
     } finally {
       setLoadingEnquiries(false)
     }
   }
 
-  // Refresh enquiries or full data when needed, using cached state when switching tabs rapidly
+  // Refresh backend data whenever switching tabs so UI stays in sync with Supabase
   useEffect(() => {
     if (activeTab === 'enquiries') {
-      fetchEnquiries(false)
-    } else if (activeTab === 'financial' || activeTab === 'fees' || activeTab === 'dashboard') {
+      fetchEnquiries(true)
+    } else if (
+      ['dashboard', 'students', 'student_list', 'deactivated', 'attendance', 'calendar', 'fees', 'fee_alerts', 'renewal_alerts', 'financial', 'teachers', 'batches', 'bookings', 'announcements', 'birthdays', 'packages', 'banners', 'activities'].includes(activeTab)
+    ) {
       loadAllAdminData(false)
     }
   }, [activeTab])
 
-  const loadAllAdminData = async (force: boolean = false) => {
-    // Performance optimization: prevent firing 20 SQL queries if data is already loaded in memory and fetched recently (<45s)
-    if (!force && Date.now() - lastDataFetchTime.current < 45000 && students.length > 0) {
+  const loadAllAdminData = async (force: boolean = true) => {
+    // Light 3s throttle only for passive tab switches (explicit calls pass force=true)
+    if (!force && Date.now() - lastDataFetchTime.current < 3000 && students.length > 0) {
       return
     }
     lastDataFetchTime.current = Date.now()
@@ -1272,9 +1274,9 @@ export default function AdminDashboardPage() {
         bannersRes,
         activityPagesRes
       ] = await Promise.all([
-        supabase.from('batches').select('*'),
-        supabase.from('students').select('*'),
-        supabase.from('fees').select('*').order('created_at', { ascending: false }),
+        fetchAllTableRows(supabase, 'batches'),
+        fetchAllTableRows(supabase, 'students'),
+        fetchAllTableRows(supabase, 'fees', 'created_at', false),
         supabase.from('fee_heads').select('*'),
         supabase.from('teachers').select('*'),
         supabase.from('teacher_payments').select('*').order('created_at', { ascending: false }),
@@ -1286,7 +1288,7 @@ export default function AdminDashboardPage() {
         supabase.from('student_custom_schedules').select('*'),
         supabase.from('holidays').select('*'),
         supabase.from('classes').select('*'),
-        supabase.from('attendance').select('*'),
+        fetchAllTableRows(supabase, 'attendance', 'date', false),
         supabase.from('categories').select('*'),
         supabase.from('income_categories').select('*').order('name', { ascending: true }),
         supabase.from('expense_categories').select('*').order('name', { ascending: true }),
@@ -1294,17 +1296,44 @@ export default function AdminDashboardPage() {
         supabase.from('activity_pages').select('*').order('order_index', { ascending: true })
       ])
 
+      const queryResults: Array<[string, any]> = [
+        ['batches', batchesRes],
+        ['students', studentsRes],
+        ['fees', feesRes],
+        ['fee_heads', feeHeadsRes],
+        ['teachers', teachersRes],
+        ['teacher_payments', teacherPayRes],
+        ['teacher_attendance', teacherAttRes],
+        ['announcements', announcementsRes],
+        ['party_packages', packagesRes],
+        ['bookings', bookingsRes],
+        ['batch_schedules', batchSchRes],
+        ['student_custom_schedules', custSchRes],
+        ['holidays', holidaysRes],
+        ['classes', classesRes],
+        ['attendance', attendanceRes],
+        ['categories', categoriesRes],
+        ['income_categories', incomeCatsRes],
+        ['expense_categories', expenseCatsRes],
+        ['banners', bannersRes],
+        ['activity_pages', activityPagesRes],
+      ]
+      queryResults.forEach(([tbl, res]) => {
+        if (res?.error) {
+          console.error(`❌ [DB FETCH ERROR - ${tbl}]:`, res.error.message || res.error)
+        }
+      })
+
       // 1. Batches
-      let activeBatches: any[] = []
-      if (batchesRes.data && batchesRes.data.length > 0) {
+      let activeBatches: any[] = batches
+      if (!batchesRes.error && batchesRes.data) {
         setBatches(batchesRes.data)
         activeBatches = batchesRes.data
-        try { localStorage.setItem('phulwari_admin_batches', JSON.stringify(batchesRes.data)) } catch (_) {}
       }
 
       // 2. Students
-      let dbStudents: any[] = []
-      if (studentsRes.data && studentsRes.data.length > 0) {
+      let dbStudents: any[] = students
+      if (!studentsRes.error && studentsRes.data) {
         const normalized = studentsRes.data.map((st: any) => {
           const matchedBt = activeBatches.find((b: any) => b.id === st.batch_id)
           return {
@@ -1314,11 +1343,10 @@ export default function AdminDashboardPage() {
         })
         setStudents(normalized)
         dbStudents = normalized
-        try { localStorage.setItem('phulwari_admin_students', JSON.stringify(normalized)) } catch (_) {}
       }
 
       // 3. Fees
-      if (feesRes.data && feesRes.data.length > 0) {
+      if (!feesRes.error && feesRes.data) {
         const enriched = feesRes.data.map((fee: any) => {
           const matchedStudent = (dbStudents || []).find((s: any) => 
             (fee.student_id && s.id === fee.student_id) || 
@@ -1340,96 +1368,74 @@ export default function AdminDashboardPage() {
           }
         })
         setFees(enriched)
-        try { localStorage.setItem('phulwari_admin_fees', JSON.stringify(enriched)) } catch (_) {}
       }
 
       // 4. Fee Heads
-      if (feeHeadsRes.data && feeHeadsRes.data.length > 0) {
+      if (!feeHeadsRes.error && feeHeadsRes.data) {
         setFeeHeads(feeHeadsRes.data)
-        try { localStorage.setItem('phulwari_fee_heads', JSON.stringify(feeHeadsRes.data)) } catch (_) {}
       }
 
       // 5. Teachers
-      if (teachersRes.data && teachersRes.data.length > 0) {
+      if (!teachersRes.error && teachersRes.data) {
         const cleanTeachers = teachersRes.data.filter((t: any) => !['tch-101', 'tch-102', 'tch-103'].includes(t.id) && t.name !== 'Ananya Sen' && t.name !== 'Rohan Deshmukh' && t.name !== 'Meera Kapur')
         setTeachers(cleanTeachers)
-        try { localStorage.setItem('phulwari_teachers', JSON.stringify(cleanTeachers)) } catch (_) {}
       }
 
       // 6. Teacher Payments & Attendance
-      if (teacherPayRes.data && teacherPayRes.data.length > 0) {
+      if (!teacherPayRes.error && teacherPayRes.data) {
         setTeacherPayments(teacherPayRes.data)
-        try { localStorage.setItem('phulwari_teacher_payments', JSON.stringify(teacherPayRes.data)) } catch (_) {}
       }
-      if (teacherAttRes.data && teacherAttRes.data.length > 0) {
+      if (!teacherAttRes.error && teacherAttRes.data) {
         setTeacherAttendance(teacherAttRes.data)
-        try { localStorage.setItem('phulwari_teacher_attendance', JSON.stringify(teacherAttRes.data)) } catch (_) {}
       }
 
       // 7. Announcements
-      if (announcementsRes.data && announcementsRes.data.length > 0) {
+      if (!announcementsRes.error && announcementsRes.data) {
         setAnnouncements(announcementsRes.data)
-        try { localStorage.setItem('phulwari_announcements', JSON.stringify(announcementsRes.data)) } catch (_) {}
       }
 
       // 8. Party Packages
-      if (packagesRes.data && packagesRes.data.length > 0) {
+      if (!packagesRes.error && packagesRes.data) {
         setPartyPackages(packagesRes.data)
-        try { localStorage.setItem('phulwari_party_packages', JSON.stringify(packagesRes.data)) } catch (_) {}
       }
 
       // 9. Bookings
-      if (bookingsRes.data) {
+      if (!bookingsRes.error && bookingsRes.data) {
         setBookings(bookingsRes.data)
       }
 
       // 10. Schedules, Holidays, Classes
-      if (batchSchRes.data) setBatchSchedules(batchSchRes.data)
-      if (custSchRes.data) setStudentCustomSchedules(custSchRes.data)
-      if (holidaysRes.data) setHolidays(holidaysRes.data)
-      if (classesRes.data) {
+      if (!batchSchRes.error && batchSchRes.data) setBatchSchedules(batchSchRes.data)
+      if (!custSchRes.error && custSchRes.data) setStudentCustomSchedules(custSchRes.data)
+      if (!holidaysRes.error && holidaysRes.data) setHolidays(holidaysRes.data)
+      if (!classesRes.error && classesRes.data) {
         setClasses(classesRes.data)
-        try { localStorage.setItem('phulwari_admin_classes', JSON.stringify(classesRes.data)) } catch (_) {}
       }
 
       // 11. Attendance
-      if (attendanceRes.data) {
-        const normalizedAtt = attendanceRes.data.map((row: any) => {
-          let st = (row.status || '').toLowerCase()
-          if (st === 'late') {
-            if (row.leave_reason === 'Leave' || row.remarks?.toLowerCase().includes('leave')) {
-              st = 'leave'
-            } else if (row.leave_reason === 'Half Day' || row.remarks?.toLowerCase().includes('half')) {
-              st = 'halfday'
-            }
-          }
-          return { ...row, status: st }
-        })
+      if (!attendanceRes.error && attendanceRes.data) {
+        const normalizedAtt = attendanceRes.data.map(normalizeAttendanceRow)
         setAttendance(normalizedAtt)
-        try { localStorage.setItem('phulwari_admin_attendance', JSON.stringify(normalizedAtt)) } catch (_) {}
       }
 
       // 12. Categories, Incomes, Expenses
-      if (categoriesRes.data && categoriesRes.data.length > 0) {
+      if (!categoriesRes.error && categoriesRes.data && categoriesRes.data.length > 0) {
         setCategories(categoriesRes.data)
-        try { localStorage.setItem('phulwari_admin_categories', JSON.stringify(categoriesRes.data)) } catch (_) {}
       }
-      if (incomeCatsRes.data && incomeCatsRes.data.length > 0) setIncomeCategories(incomeCatsRes.data)
-      if (expenseCatsRes.data && expenseCatsRes.data.length > 0) setExpenseCategories(expenseCatsRes.data)
+      if (!incomeCatsRes.error && incomeCatsRes.data) setIncomeCategories(incomeCatsRes.data)
+      if (!expenseCatsRes.error && expenseCatsRes.data) setExpenseCategories(expenseCatsRes.data)
 
       // 13. Banners & Activity Pages
-      if (bannersRes.data) {
+      if (!bannersRes.error && bannersRes.data) {
         setBanners(bannersRes.data)
-        try { localStorage.setItem('phulwari_banners', JSON.stringify(bannersRes.data)) } catch (_) {}
       }
-      if (activityPagesRes.data) {
+      if (!activityPagesRes.error && activityPagesRes.data) {
         setActivityPages(activityPagesRes.data)
-        try { localStorage.setItem('phulwari_activity_pages', JSON.stringify(activityPagesRes.data)) } catch (_) {}
       }
 
       // Non-blocking parallel background sync for gallery and leads
       fetchAdminGallery().catch(() => {})
-      fetchEnquiries().catch(() => {})
+      fetchEnquiries(force).catch(() => {})
     } catch (err) {
       console.error('❌ [PARALLEL LOAD ERROR]:', err)
     } finally {
@@ -1457,57 +1463,22 @@ export default function AdminDashboardPage() {
 
     try {
       const { data, error } = await supabase.from('enquiries').insert([newEnq]).select()
+      if (error) throw error
 
-      let insertedRecord = (data && data.length > 0) ? data[0] : null
-      if (!insertedRecord) {
-        if (Array.isArray(error) && error.length > 0 && error[0]?.id) {
-          insertedRecord = error[0]
-        } else if (error && (error as any).id) {
-          insertedRecord = error
-        } else if (error?.message) {
-          try {
-            const rawMsg = String(error.message).trim()
-            if (rawMsg.startsWith('[') || rawMsg.startsWith('{')) {
-              const parsed = JSON.parse(rawMsg)
-              if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]?.id) {
-                insertedRecord = parsed[0]
-              } else if (parsed && parsed.id) {
-                insertedRecord = parsed
-              }
-            }
-          } catch (_) {}
-        }
-      }
-
-      if (insertedRecord || (!error && data)) {
-        const record = insertedRecord || { id: 'enq-' + Date.now(), ...newEnq }
-        const updated = [record, ...enquiries.filter(e => e.id !== record.id)]
-        setEnquiries(updated)
-        try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
+      if (data && data.length > 0) {
+        const record = data[0]
+        setEnquiries(prev => [record, ...prev.filter(e => e.id !== record.id)])
         alert('🎉 Enquiry logged successfully!')
       } else {
-        console.error('❌ [ENQUIRY INSERT ERROR]:', error)
-        // Ensure data is NEVER lost even if network / DB constraints hiccup
-        const fallbackRecord = { id: 'enq-' + Date.now(), ...newEnq }
-        const updated = [fallbackRecord, ...enquiries.filter(e => e.id !== fallbackRecord.id)]
-        setEnquiries(updated)
-        try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
-        alert('🎉 Enquiry saved successfully!')
+        throw new Error('Database did not return the inserted enquiry.')
       }
     } catch (e: any) {
-      console.error('❌ [ENQUIRY EXCEPTION]:', e)
-      const record = { id: 'enq-' + Date.now(), ...newEnq }
-      const updated = [record, ...enquiries]
-      setEnquiries(updated)
-      try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
-      alert('🎉 Enquiry saved successfully!')
+      console.error('❌ [ENQUIRY INSERT ERROR]:', e)
+      alert(`❌ Failed to save enquiry to database: ${e?.message || 'Unknown error'}`)
     }
   }
 
   const handleUpdateEnquiry = async (updatedLead: any) => {
-    const updated = enquiries.map(e => e.id === updatedLead.id ? { ...e, ...updatedLead } : e)
-    setEnquiries(updated)
-    try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
     try {
       const supabase = createClient()
       const payload: any = {
@@ -1524,53 +1495,57 @@ export default function AdminDashboardPage() {
         notes: updatedLead.notes,
         source: updatedLead.source
       }
-      const { error } = await supabase.from('enquiries').update(payload).eq('id', updatedLead.id)
-      if (error) {
-        if (error.message?.includes('serial_no')) {
-          delete payload.serial_no
-          await supabase.from('enquiries').update(payload).eq('id', updatedLead.id)
-        } else {
-          console.error('❌ [UPDATE ENQUIRY ERROR]:', error.message)
-        }
+      let { error } = await supabase.from('enquiries').update(payload).eq('id', updatedLead.id)
+      if (error && error.message?.includes('serial_no')) {
+        delete payload.serial_no
+        const retry = await supabase.from('enquiries').update(payload).eq('id', updatedLead.id)
+        error = retry.error
       }
+      if (error) throw error
+      setEnquiries(prev => prev.map(e => e.id === updatedLead.id ? { ...e, ...updatedLead } : e))
     } catch (err: any) {
-      console.error('Exception updating enquiry:', err)
+      console.error('❌ [UPDATE ENQUIRY ERROR]:', err)
+      alert(`❌ Failed to update enquiry: ${err?.message || 'Unknown error'}`)
     }
   }
 
 
   const handleUpdateEnquiryStatus = async (id: string, status: string) => {
-    const supabase = createClient()
-    const { error } = await supabase.from('enquiries').update({ status }).eq('id', id)
-    if (!error) {
-      const updated = enquiries.map(e => e.id === id ? { ...e, status } : e)
-      setEnquiries(updated)
-      try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('enquiries').update({ status }).eq('id', id)
+      if (error) throw error
+      setEnquiries(prev => prev.map(e => e.id === id ? { ...e, status } : e))
+    } catch (err: any) {
+      console.error('❌ [UPDATE ENQUIRY STATUS ERROR]:', err)
+      alert(`❌ Failed to update enquiry status: ${err?.message || 'Unknown error'}`)
     }
   }
 
   // Save the "Next Follow-up Date" for a lead so the admin can schedule and
-  // later update the next call. Degrades gracefully if the column is missing.
+  // later update the next call.
   const handleUpdateFollowUpDate = async (id: string, next_follow_up_date: string) => {
-    const updated = enquiries.map(e => e.id === id ? { ...e, next_follow_up_date } : e)
-    setEnquiries(updated)
-    try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
     try {
       const supabase = createClient()
-      const { error } = await supabase.from('enquiries').update({ next_follow_up_date }).eq('id', id)
-      if (error) console.warn('⚠️ next_follow_up_date could not persist (column may be missing):', error.message)
-    } catch (err) { /* keep optimistic local state */ }
+      const { error } = await supabase.from('enquiries').update({ next_follow_up_date: next_follow_up_date || null }).eq('id', id)
+      if (error) throw error
+      setEnquiries(prev => prev.map(e => e.id === id ? { ...e, next_follow_up_date } : e))
+    } catch (err: any) {
+      console.error('❌ [UPDATE FOLLOW-UP DATE ERROR]:', err)
+      alert(`❌ Failed to update follow-up date: ${err?.message || 'Unknown error'}`)
+    }
   }
 
   const handleUpdateEnquiryNotes = async (id: string, notes: string) => {
-    const updated = enquiries.map(e => e.id === id ? { ...e, notes } : e)
-    setEnquiries(updated)
-    try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
     try {
       const supabase = createClient()
       const { error } = await supabase.from('enquiries').update({ notes }).eq('id', id)
-      if (error) console.error('❌ [UPDATE ENQUIRY NOTES ERROR]:', error.message)
-    } catch (err) {}
+      if (error) throw error
+      setEnquiries(prev => prev.map(e => e.id === id ? { ...e, notes } : e))
+    } catch (err: any) {
+      console.error('❌ [UPDATE ENQUIRY NOTES ERROR]:', err)
+      alert(`❌ Failed to update enquiry notes: ${err?.message || 'Unknown error'}`)
+    }
   }
 
   // Auto-generate the next Admission No. so the admin never types it. Numbering
@@ -1608,60 +1583,74 @@ export default function AdminDashboardPage() {
 
   const handleDeleteEnquiry = async (id: string) => {
     if (!confirm('Are you sure you want to delete this enquiry?')) return
-    const supabase = createClient()
-    const { error } = await supabase.from('enquiries').delete().eq('id', id)
-    if (!error) {
-      const updated = enquiries.filter(e => e.id !== id)
-      setEnquiries(updated)
-      try { localStorage.setItem('phulwari_admin_enquiries', JSON.stringify(updated)) } catch (_) {}
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('enquiries').delete().eq('id', id)
+      if (error) throw error
+      setEnquiries(prev => prev.filter(e => e.id !== id))
+    } catch (err: any) {
+      alert(`❌ Failed to delete enquiry: ${err?.message || 'Unknown error'}`)
     }
   }
 
   const handleUpdateBookingStatus = async (id: string, status: string) => {
-    const supabase = createClient()
-    const { error } = await supabase.from('bookings').update({ status }).eq('id', id)
-    if (!error) {
-      setBookings(bookings.map(b => b.id === id ? { ...b, status } : b))
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('bookings').update({ status }).eq('id', id)
+      if (error) throw error
+      setBookings(prev => prev.map(b => b.id === id ? { ...b, status } : b))
+    } catch (err: any) {
+      alert(`❌ Failed to update booking status: ${err?.message || 'Unknown error'}`)
     }
   }
 
   const handleDeleteBooking = async (id: string) => {
     if (!confirm('Are you sure you want to permanently delete this registration/booking?')) return
-    const supabase = createClient()
-    const { error } = await supabase.from('bookings').delete().eq('id', id)
-    if (!error) {
-      setBookings(bookings.filter(b => b.id !== id))
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('bookings').delete().eq('id', id)
+      if (error) throw error
+      setBookings(prev => prev.filter(b => b.id !== id))
+    } catch (err: any) {
+      alert(`❌ Failed to delete booking: ${err?.message || 'Unknown error'}`)
     }
   }
 
   const handleReactivateStudent = async (id: string) => {
-    const supabase = createClient()
-    const { error } = await supabase.from('students').update({ status: 'active' }).eq('id', id)
-    if (!error) {
-      setStudents(students.map(s => s.id === id ? { ...s, status: 'active' } : s))
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('students').update({ status: 'active' }).eq('id', id)
+      if (error) throw error
+      setStudents(prev => prev.map(s => s.id === id ? { ...s, status: 'active' } : s))
       alert('🎉 Student reactivated successfully!')
+    } catch (err: any) {
+      alert(`❌ Failed to reactivate student: ${err?.message || 'Unknown error'}`)
     }
   }
 
   const handlePermanentDeleteDeactivated = async (id: string, name: string) => {
     try {
       const supabase = createClient()
-      await supabase.from('students').delete().eq('id', id)
+      const { error } = await supabase.from('students').delete().eq('id', id)
+      if (error) throw error
       setStudents(prev => prev.filter(s => s.id !== id))
       alert(`✅ "${name}" has been permanently deleted.`)
-    } catch (err) {
-      alert('❌ Error deleting student. Please try again.')
+    } catch (err: any) {
+      alert(`❌ Error deleting student: ${err?.message || 'Please try again.'}`)
     }
   }
 
   const handleDeactivateStudent = async (id: string) => {
     if (!confirm('⚠️ Are you sure you want to deactivate this student? They will be hidden from attendance & dues lists.')) return
-    const supabase = createClient()
-    const { error } = await supabase.from('students').update({ status: 'deactivated' }).eq('id', id)
-    if (!error) {
-      setStudents(students.map(s => s.id === id ? { ...s, status: 'deactivated' } : s))
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('students').update({ status: 'deactivated' }).eq('id', id)
+      if (error) throw error
+      setStudents(prev => prev.map(s => s.id === id ? { ...s, status: 'deactivated' } : s))
       setSelectedERPStudent(null)
       alert('⚠️ Student deactivated successfully!')
+    } catch (err: any) {
+      alert(`❌ Failed to deactivate student: ${err?.message || 'Unknown error'}`)
     }
   }
 
@@ -1974,17 +1963,15 @@ export default function AdminDashboardPage() {
           }
         }
 
-        const updatedList = [enriched, ...students]
-        setStudents(updatedList)
-        try {
-          localStorage.setItem('phulwari_admin_students', JSON.stringify(updatedList))
-        } catch (err) {}
+        setStudents(prev => [enriched, ...prev])
 
         // Find matching enquiry and mark as Admission Done
         const matchingEnq = enquiries.find(e => e.child_name.toLowerCase() === newStudentObj.full_name.toLowerCase() || e.phone === newStudentObj.parent_phone)
         if (matchingEnq) {
-          await supabase.from('enquiries').update({ status: 'Admission Done' }).eq('id', matchingEnq.id)
-          setEnquiries(enquiries.map(e => e.id === matchingEnq.id ? { ...e, status: 'Admission Done' } : e))
+          const { error: enqErr } = await supabase.from('enquiries').update({ status: 'Admission Done' }).eq('id', matchingEnq.id)
+          if (!enqErr) {
+            setEnquiries(prev => prev.map(e => e.id === matchingEnq.id ? { ...e, status: 'Admission Done' } : e))
+          }
         }
 
         setIsAddStudentOpen(false)
@@ -2002,7 +1989,7 @@ export default function AdminDashboardPage() {
     }
   }
 
-  // DELETE STUDENT RECORD FROM SUPABASE AND LOCAL STORAGE
+  // DELETE STUDENT RECORD FROM SUPABASE
   const handleDeleteStudent = async (studentId: string) => {
     const targetStudent = students.find(s => s.id === studentId || s.admission_id === studentId)
     if (!targetStudent) return
@@ -2011,15 +1998,15 @@ export default function AdminDashboardPage() {
       return
     }
 
-    const updatedList = students.filter(s => s.id !== studentId && s.admission_id !== studentId)
-    setStudents(updatedList)
     try {
-      localStorage.setItem('phulwari_admin_students', JSON.stringify(updatedList))
       const supabase = createClient()
-      await supabase.from('students').delete().eq('id', studentId)
-    } catch (err) {}
-
-    setSelectedERPStudent(null)
+      const { error } = await supabase.from('students').delete().eq('id', targetStudent.id)
+      if (error) throw error
+      setStudents(prev => prev.filter(s => s.id !== targetStudent.id))
+      setSelectedERPStudent(null)
+    } catch (err: any) {
+      alert(`❌ Failed to delete student: ${err?.message || 'Unknown error'}`)
+    }
   }
 
   // Wrappers for exported print and PDF functions
@@ -2151,14 +2138,6 @@ export default function AdminDashboardPage() {
       }
     }
 
-    // Optimistic local update + persist
-    setStudents(prev => {
-      const next = prev.map(s => (s.id === studentId ? { ...s, ...studentTableUpdates } : s))
-      try { localStorage.setItem('phulwari_admin_students', JSON.stringify(next)) } catch (e) {}
-      return next
-    })
-    setSelectedERPStudent((prev: any) => (prev && prev.id === studentId ? { ...prev, ...studentTableUpdates } : prev))
-
     try {
       const supabase = createClient()
       let { error } = await supabase.from('students').update(dbPayload).eq('id', studentId)
@@ -2175,12 +2154,14 @@ export default function AdminDashboardPage() {
         return false
       }
 
+      setStudents(prev => prev.map(s => (s.id === studentId ? { ...s, ...studentTableUpdates } : s)))
+      setSelectedERPStudent((prev: any) => (prev && prev.id === studentId ? { ...prev, ...studentTableUpdates } : prev))
+
       // Handle customized batch schedule updates
       if (updates.batch_id === '00000000-0000-0000-0000-000000000000') {
-        // Delete existing schedules
-        await supabase.from('student_custom_schedules').delete().eq('student_id', studentId)
-        
-        // Insert new ones if available
+        const { error: delSchErr } = await supabase.from('student_custom_schedules').delete().eq('student_id', studentId)
+        if (delSchErr) throw delSchErr
+
         if (custom_schedules && custom_schedules.length > 0) {
           const customSchedulesPayload = custom_schedules.map((sch: any) => ({
             student_id: studentId,
@@ -2190,24 +2171,28 @@ export default function AdminDashboardPage() {
             class_name: sch.class_name
           }))
           const { data: custSchData, error: custSchErr } = await supabase.from('student_custom_schedules').insert(customSchedulesPayload).select()
-          if (!custSchErr && custSchData) {
+          if (custSchErr) throw custSchErr
+          if (custSchData) {
             setStudentCustomSchedules(prev => [
               ...prev.filter(sch => sch.student_id !== studentId),
               ...custSchData
             ])
           }
+        } else {
+          setStudentCustomSchedules(prev => prev.filter(sch => sch.student_id !== studentId))
         }
       } else if (updates.batch_id && updates.batch_id !== '00000000-0000-0000-0000-000000000000') {
-        // Switched from customized to regular batch: delete any custom schedules
-        await supabase.from('student_custom_schedules').delete().eq('student_id', studentId)
-        setStudentCustomSchedules(prev => prev.filter(sch => sch.student_id !== studentId))
+        const { error: delSchErr } = await supabase.from('student_custom_schedules').delete().eq('student_id', studentId)
+        if (!delSchErr) {
+          setStudentCustomSchedules(prev => prev.filter(sch => sch.student_id !== studentId))
+        }
       }
 
     } catch (err: any) {
-      alert(`Network error while saving: ${err.message || err}`)
+      alert(`Database error while saving: ${err.message || err}`)
       return false
     }
-    await loadAllAdminData()
+    await loadAllAdminData(true)
     return true
   }
 
@@ -2275,11 +2260,11 @@ export default function AdminDashboardPage() {
         pending_amount: Number(batch.fee_amount || 3500)
       }
       
-      try {
-        await supabase.from('fees').insert([ledgerEntry])
-        setFees(prev => [ledgerEntry, ...prev])
-      } catch (feeErr) {
+      const { error: feeErr } = await supabase.from('fees').insert([ledgerEntry])
+      if (feeErr) {
         console.error('Failed to auto-generate fee ledger entry:', feeErr)
+      } else {
+        setFees(prev => [ledgerEntry, ...prev])
       }
 
     } else if (mode === 'add' && batch) {
@@ -2308,11 +2293,11 @@ export default function AdminDashboardPage() {
         pending_amount: Number(batch.fee_amount || 2500)
       }
       
-      try {
-        await supabase.from('fees').insert([ledgerEntry])
-        setFees(prev => [ledgerEntry, ...prev])
-      } catch (feeErr) {
+      const { error: feeErr } = await supabase.from('fees').insert([ledgerEntry])
+      if (feeErr) {
         console.error('Failed to auto-generate additional fee ledger entry:', feeErr)
+      } else {
+        setFees(prev => [ledgerEntry, ...prev])
       }
 
     } else if (mode === 'remove') {
@@ -2320,15 +2305,7 @@ export default function AdminDashboardPage() {
       updates = { additional_batches: extras }
     }
 
-    setStudents(prev => {
-      const next = prev.map(s => (s.id === studentId ? { ...s, ...updates } : s))
-      try { localStorage.setItem('phulwari_admin_students', JSON.stringify(next)) } catch (e) {}
-      return next
-    })
-    setSelectedERPStudent((prev: any) => (prev && prev.id === studentId ? { ...prev, ...updates } : prev))
-
     try {
-      // additional_batches is a jsonb column — send the array as-is.
       const dbUpdates = { ...updates };
       if (dbUpdates.batch_id && (dbUpdates.batch_id === '00000000-0000-0000-0000-000000000000' || dbUpdates.batch_id === '11111111-1111-1111-1111-111111111111' || !batches.some(b => b.id === dbUpdates.batch_id))) {
         dbUpdates.batch_id = null;
@@ -2336,11 +2313,19 @@ export default function AdminDashboardPage() {
       let { error } = await supabase.from('students').update(dbUpdates).eq('id', studentId)
       if (error && (error.code === '23503' || error.message?.includes('students_batch_id_fkey') || error.message?.includes('foreign key constraint'))) {
         console.warn('⚠️ Batch update FK violation, retrying with batch_id = null...');
-        await supabase.from('students').update({ ...dbUpdates, batch_id: null }).eq('id', studentId);
-      } else if (error) {
-        console.warn('⚠️ Batch update could not persist:', error.message)
+        const retry = await supabase.from('students').update({ ...dbUpdates, batch_id: null }).eq('id', studentId);
+        error = retry.error;
       }
-    } catch (err) { /* keep optimistic local state */ }
+      if (error) {
+        alert(`❌ Could not update batch in database: ${error.message}`)
+        return false
+      }
+      setStudents(prev => prev.map(s => (s.id === studentId ? { ...s, ...updates } : s)))
+      setSelectedERPStudent((prev: any) => (prev && prev.id === studentId ? { ...prev, ...updates } : prev))
+    } catch (err: any) {
+      alert(`❌ Database error updating batch: ${err?.message || err}`)
+      return false
+    }
 
     alert(mode === 'add' ? '✅ Batch added to student.' : mode === 'remove' ? '✅ Batch removed.' : '✅ Batch changed successfully.')
     return true
@@ -2377,16 +2362,16 @@ Management Phulwari Mother and Child Activity Centre`
       target_audience: admissionId,
       date: new Date().toISOString().split('T')[0]
     }
-    setAnnouncements(prev => {
-      const updated = [feeNotice, ...prev]
-      try { localStorage.setItem('phulwari_announcements', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
     ;(async () => {
       try {
         const supabase = createClient()
-        await supabase.from('announcements').insert([feeNotice])
-      } catch (e) {}
+        const { data, error } = await supabase.from('announcements').insert([feeNotice]).select()
+        if (!error) {
+          setAnnouncements(prev => [data?.[0] || feeNotice, ...prev])
+        }
+      } catch (e) {
+        console.error('Failed to log fee notice announcement:', e)
+      }
     })()
   }
 
@@ -2582,7 +2567,6 @@ Management Phulwari Mother and Child Activity Centre`
         // Sort returning data by name to guarantee stable sorting on frontend
         const sorted = [...data].sort((a, b) => a.name.localeCompare(b.name))
         setPartyPackages(sorted)
-        try { localStorage.setItem('phulwari_party_packages', JSON.stringify(sorted)) } catch (e) {}
       }
 
       // Also embed into birthday_landing_config as a backup for the frontend
@@ -2649,11 +2633,6 @@ Management Phulwari Mother and Child Activity Centre`
           const updated = [...prev, data[0]]
           return updated.sort((a, b) => a.name.localeCompare(b.name))
         })
-        try {
-          const local = localStorage.getItem('phulwari_party_packages')
-          const currentLocal = local ? JSON.parse(local) : []
-          localStorage.setItem('phulwari_party_packages', JSON.stringify([...currentLocal, data[0]].sort((a, b) => a.name.localeCompare(b.name))))
-        } catch (_) {}
 
         // Also update birthday_landing_config
         try {
@@ -2706,13 +2685,6 @@ Management Phulwari Mother and Child Activity Centre`
       }
     }
     setPartyPackages(prev => prev.filter(p => p.id !== pkgId))
-    try {
-      const local = localStorage.getItem('phulwari_party_packages')
-      if (local) {
-        const parsed = JSON.parse(local).filter((p: any) => p.id !== pkgId)
-        localStorage.setItem('phulwari_party_packages', JSON.stringify(parsed))
-      }
-    } catch (_) {}
   }
 
   // Submit Fee Payment & Record Discount System
@@ -2750,15 +2722,17 @@ Management Phulwari Mother and Child Activity Centre`
       }
     }
 
-    const updatedFees = [newFeeObj, ...fees]
-    setFees(updatedFees)
     try {
-      localStorage.setItem('phulwari_admin_fees', JSON.stringify(updatedFees))
       const supabase = createClient()
       const dbRow = { ...newFeeObj }
       delete (dbRow as any).students
-      await supabase.from('fees').insert([dbRow])
-    } catch (err) {}
+      const { error: feeErr } = await supabase.from('fees').insert([dbRow])
+      if (feeErr) throw feeErr
+      setFees(prev => [newFeeObj, ...prev])
+    } catch (err: any) {
+      alert(`❌ Failed to save fee to database: ${err?.message || 'Unknown error'}`)
+      return
+    }
 
     // Auto-renew package entitlement & validity when fee is marked paid (Issue 11)
     if (feeForm.status === 'paid' && selectedERPStudent) {
@@ -2803,27 +2777,24 @@ Management Phulwari Mother and Child Activity Centre`
       baseDate.setDate(baseDate.getDate() + 30);
       const newValidity = baseDate.toISOString().split('T')[0];
 
-      // Update local optimistic state
-      setStudents(prev => prev.map(s => s.id === selectedERPStudent.id ? {
-        ...s,
-        classes_total: newTotal,
-        classes_consumed: newConsumed,
-        validity_end_date: newValidity
-      } : s));
+      try {
+        const supabase = createClient();
+        const { error: stErr } = await supabase.from('students').update({
+          classes_total: newTotal,
+          classes_consumed: newConsumed,
+          validity_end_date: newValidity
+        }).eq('id', selectedERPStudent.id);
+        if (stErr) throw stErr;
 
-      // Persist to Supabase
-      (async () => {
-        try {
-          const supabase = createClient();
-          await supabase.from('students').update({
-            classes_total: newTotal,
-            classes_consumed: newConsumed,
-            validity_end_date: newValidity
-          }).eq('id', selectedERPStudent.id);
-        } catch (err) {
-          console.error('Error updating renewed student classes:', err);
-        }
-      })();
+        setStudents(prev => prev.map(s => s.id === selectedERPStudent.id ? {
+          ...s,
+          classes_total: newTotal,
+          classes_consumed: newConsumed,
+          validity_end_date: newValidity
+        } : s));
+      } catch (err) {
+        console.error('Error updating renewed student classes:', err);
+      }
     }
 
     setReceiptModalFee(newFeeObj)
@@ -2835,18 +2806,19 @@ Management Phulwari Mother and Child Activity Centre`
     e.preventDefault()
     if (!selectedERPStudent || !erpPassword) return
 
-    const updated = students.map(s => s.id === selectedERPStudent.id ? { ...s, password: erpPassword.trim() } : s)
-    setStudents(updated)
+    const nextPassword = erpPassword.trim()
     try {
-      localStorage.setItem('phulwari_admin_students', JSON.stringify(updated))
       const supabase = createClient()
-      await supabase.from('students').update({ password: erpPassword.trim() }).eq('id', selectedERPStudent.id)
-    } catch (err: any) {}
-
-    setSelectedERPStudent((prev: any) => ({ ...prev, password: erpPassword.trim() }))
-    setErpPasswordMsg(`Password updated to "${erpPassword.trim()}"!`)
-    setErpPassword('')
-    setTimeout(() => setErpPasswordMsg(''), 3000)
+      const { error } = await supabase.from('students').update({ password: nextPassword }).eq('id', selectedERPStudent.id)
+      if (error) throw error
+      setStudents(prev => prev.map(s => s.id === selectedERPStudent.id ? { ...s, password: nextPassword } : s))
+      setSelectedERPStudent((prev: any) => ({ ...prev, password: nextPassword }))
+      setErpPasswordMsg(`Password updated to "${nextPassword}"!`)
+      setErpPassword('')
+      setTimeout(() => setErpPasswordMsg(''), 3000)
+    } catch (err: any) {
+      alert(`❌ Could not update password: ${err?.message || 'Unknown error'}`)
+    }
   }
 
   // Publish Notice
@@ -2879,21 +2851,14 @@ Management Phulwari Mother and Child Activity Centre`
       documents: teacherForm.documents || ''
     }
 
-    setTeachers(prev => {
-      const cleanPrev = prev.filter(t => !['tch-101', 'tch-102', 'tch-103'].includes(t.id) && t.name !== 'Ananya Sen' && t.name !== 'Rohan Deshmukh' && t.name !== 'Meera Kapur')
-      const updated = editingTeacher ? cleanPrev.map(t => t.id === editingTeacher.id ? newTeacher : t) : [newTeacher, ...cleanPrev]
-      try { localStorage.setItem('phulwari_teachers', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-
     try {
       const supabase = createClient()
       const persist = async (payload: any) => (
         editingTeacher
-          ? supabase.from('teachers').update(payload).eq('id', editingTeacher.id)
-          : supabase.from('teachers').insert([payload])
+          ? supabase.from('teachers').update(payload).eq('id', editingTeacher.id).select()
+          : supabase.from('teachers').insert([payload]).select()
       )
-      let { error } = await persist(newTeacher)
+      let { data, error } = await persist(newTeacher)
       if (error && (error.message?.includes('column') || error.code === 'PGRST204')) {
         // DB is missing the extended columns — persist just the core fields.
         const core = {
@@ -2902,9 +2867,20 @@ Management Phulwari Mother and Child Activity Centre`
           assigned_batch: newTeacher.assigned_batch, status: newTeacher.status,
           join_date: newTeacher.join_date
         }
-        await persist(core)
+        const retry = await persist(core)
+        data = retry.data
+        error = retry.error
       }
-    } catch (e) {}
+      if (error) throw error
+      const savedTeacher = (data && data[0]) || newTeacher
+      setTeachers(prev => {
+        const cleanPrev = prev.filter(t => !['tch-101', 'tch-102', 'tch-103'].includes(t.id) && t.name !== 'Ananya Sen' && t.name !== 'Rohan Deshmukh' && t.name !== 'Meera Kapur')
+        return editingTeacher ? cleanPrev.map(t => t.id === editingTeacher.id ? savedTeacher : t) : [savedTeacher, ...cleanPrev]
+      })
+    } catch (e: any) {
+      alert(`❌ Failed to save teacher to database: ${e?.message || 'Unknown error'}`)
+      return
+    }
 
     setIsAddTeacherOpen(false)
     setEditingTeacher(null)
@@ -2912,63 +2888,66 @@ Management Phulwari Mother and Child Activity Centre`
   }
 
   // --- Teacher payroll: record a salary / advance / bonus payment ---
-  const handleTeacherPaymentSubmit = (payment: any) => {
+  const handleTeacherPaymentSubmit = async (payment: any) => {
     const record = { id: `tpay-${Date.now()}`, created_at: new Date().toISOString(), ...payment }
-    setTeacherPayments(prev => {
-      const updated = [record, ...prev]
-      try { localStorage.setItem('phulwari_teacher_payments', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-    ;(async () => {
-      try { await createClient().from('teacher_payments').insert([record]) } catch (e) { /* localStorage fallback */ }
-    })()
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase.from('teacher_payments').insert([record]).select()
+      if (error) throw error
+      setTeacherPayments(prev => [data?.[0] || record, ...prev])
+    } catch (e: any) {
+      alert(`❌ Failed to record teacher payment in database: ${e?.message || 'Unknown error'}`)
+    }
   }
 
-  const handleDeleteTeacherPayment = (id: string) => {
-    setTeacherPayments(prev => {
-      const updated = prev.filter(p => p.id !== id)
-      try { localStorage.setItem('phulwari_teacher_payments', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-    ;(async () => { try { await createClient().from('teacher_payments').delete().eq('id', id) } catch (e) {} })()
+  const handleDeleteTeacherPayment = async (id: string) => {
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from('teacher_payments').delete().eq('id', id)
+      if (error) throw error
+      setTeacherPayments(prev => prev.filter(p => p.id !== id))
+    } catch (e: any) {
+      alert(`❌ Failed to delete teacher payment: ${e?.message || 'Unknown error'}`)
+    }
   }
 
   // --- Teacher attendance: mark/replace a day's status ---
-  const handleMarkTeacherAttendance = (teacherId: string, date: string, status: string, reason?: string) => {
-    setTeacherAttendance(prev => {
-      const filtered = prev.filter(a => !(a.teacher_id === teacherId && a.date === date))
+  const handleMarkTeacherAttendance = async (teacherId: string, date: string, status: string, reason?: string) => {
+    try {
+      const supabase = createClient()
       if (status === 'unmarked' || !status) {
-        try { localStorage.setItem('phulwari_teacher_attendance', JSON.stringify(filtered)) } catch (e) {}
-        ;(async () => { try { await createClient().from('teacher_attendance').delete().match({ teacher_id: teacherId, date }) } catch (e) {} })()
-        return filtered
+        const { error } = await supabase.from('teacher_attendance').delete().match({ teacher_id: teacherId, date })
+        if (error) throw error
+        setTeacherAttendance(prev => prev.filter(a => !(a.teacher_id === teacherId && a.date === date)))
+        return
       }
-      const record = { id: `tatt-${teacherId}-${date}`, teacher_id: teacherId, date, status, reason: reason || null }
-      const updated = [record, ...filtered]
-      try { localStorage.setItem('phulwari_teacher_attendance', JSON.stringify(updated)) } catch (e) {}
-      ;(async () => { try { await createClient().from('teacher_attendance').upsert([record], { onConflict: 'id' }) } catch (e) {} })()
-      return updated
-    })
+      const record = { id: `tatt-${teacherId}-${date}`, teacher_id: teacherId, date, status }
+      const { data, error } = await supabase.from('teacher_attendance').upsert([record], { onConflict: 'id' }).select()
+      if (error) throw error
+      const saved = { ...(data?.[0] || record), reason: reason || null }
+      setTeacherAttendance(prev => [saved, ...prev.filter(a => !(a.teacher_id === teacherId && a.date === date))])
+    } catch (e: any) {
+      alert(`❌ Failed to save teacher attendance: ${e?.message || 'Unknown error'}`)
+    }
   }
 
   // Delete Teacher
   const handleDeleteTeacher = async (teacherId: string) => {
     if (!confirm('Are you sure you want to remove this teacher from ERP?')) return
-    setTeachers(prev => {
-      const updated = prev.filter(t => t.id !== teacherId)
-      try { localStorage.setItem('phulwari_teachers', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
     try {
       const supabase = createClient()
-      await supabase.from('teachers').delete().eq('id', teacherId)
-    } catch (e) {}
+      const { error } = await supabase.from('teachers').delete().eq('id', teacherId)
+      if (error) throw error
+      setTeachers(prev => prev.filter(t => t.id !== teacherId))
+    } catch (e: any) {
+      alert(`❌ Failed to delete teacher: ${e?.message || 'Unknown error'}`)
+    }
   }
 
   // Publish Notice
   const handleNoticeSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const newNotice = {
-      id: `an-${Date.now()}`,
       title: noticeForm.title,
       content: noticeForm.content,
       category: noticeForm.category,
@@ -2976,62 +2955,30 @@ Management Phulwari Mother and Child Activity Centre`
       date: new Date().toISOString().split('T')[0]
     }
 
-    setAnnouncements(prev => {
-      const updated = [newNotice, ...prev]
-      try { localStorage.setItem('phulwari_announcements', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
-
     try {
-      const supabaseUrl = getSupabaseUrl()
-      const supabaseKey = getSupabaseKey()
-      
-      const dbNotice = {
-        id: newNotice.id,
-        title: newNotice.title,
-        content: newNotice.content,
-        category: newNotice.category,
-        target_audience: newNotice.target_audience,
-        date: newNotice.date
-      }
-      
-      const res = await fetch(`${supabaseUrl}/rest/v1/announcements`, {
-        method: 'POST',
-        headers: {
-          'apikey': supabaseKey,
-          'Authorization': `Bearer ${supabaseKey}`,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=representation'
-        },
-        body: JSON.stringify([dbNotice])
-      })
-
-      if (!res.ok) {
-        const errorData = await res.json()
-        console.error('❌ [NOTICE INSERT FAILED]:', JSON.stringify(errorData))
-      } else {
-        console.log('✅ [NOTICE INSERT SUCCESS]')
-      }
-    } catch (err) {
-      console.error('Notice catch error:', err)
+      const supabase = createClient()
+      const { data, error } = await supabase.from('announcements').insert([newNotice]).select()
+      if (error) throw error
+      setAnnouncements(prev => [data?.[0] || { id: `an-${Date.now()}`, ...newNotice }, ...prev])
+      setIsAddNoticeOpen(false)
+      setNoticeForm({ title: '', content: '', category: 'Notice', target_audience: 'all' })
+    } catch (err: any) {
+      console.error('❌ [NOTICE INSERT FAILED]:', err)
+      alert(`❌ Failed to publish notice to database: ${err?.message || 'Unknown error'}`)
     }
-
-    setIsAddNoticeOpen(false)
-    setNoticeForm({ title: '', content: '', category: 'Notice', target_audience: 'all' })
   }
 
   // Delete Notice
   const handleDeleteNotice = async (noticeId: string) => {
     if (!confirm('Are you sure you want to delete this notice?')) return
-    setAnnouncements(prev => {
-      const updated = prev.filter(a => a.id !== noticeId)
-      try { localStorage.setItem('phulwari_announcements', JSON.stringify(updated)) } catch (e) {}
-      return updated
-    })
     try {
       const supabase = createClient()
-      await supabase.from('announcements').delete().eq('id', noticeId)
-    } catch (err) {}
+      const { error } = await supabase.from('announcements').delete().eq('id', noticeId)
+      if (error) throw error
+      setAnnouncements(prev => prev.filter(a => a.id !== noticeId))
+    } catch (err: any) {
+      alert(`❌ Failed to delete notice: ${err?.message || 'Unknown error'}`)
+    }
   }
 
   // ---- Class Master (the `classes` table) ----
@@ -3058,11 +3005,7 @@ Management Phulwari Mother and Child Activity Centre`
         .select()
       if (error) throw error
       if (data) {
-        setClasses(prev => {
-          const next = [...prev, ...data]
-          try { localStorage.setItem('phulwari_admin_classes', JSON.stringify(next)) } catch (_) {}
-          return next
-        })
+        setClasses(prev => [...prev, ...data])
       }
       return true
     } catch (err: any) {
@@ -3088,56 +3031,39 @@ Management Phulwari Mother and Child Activity Centre`
 
     if (!confirm(`Remove "${cleanName || className}" from the Class Master?`)) return
 
-    // Optimistically update local state and localStorage
-    const remaining = classes.filter(
-      (c: any) => c.id !== classId && (c.class_name || '').trim().toLowerCase() !== cleanName.toLowerCase()
-    )
-    setClasses(remaining)
-    try {
-      localStorage.setItem('phulwari_admin_classes', JSON.stringify(remaining))
-    } catch (_) {}
-
     try {
       const supabase = createClient()
       if (classId) {
-        await supabase.from('classes').delete().eq('id', classId)
+        const { error } = await supabase.from('classes').delete().eq('id', classId)
+        if (error) throw error
+      } else if (cleanName) {
+        const { error } = await supabase.from('classes').delete().eq('class_name', cleanName)
+        if (error) throw error
       }
-      if (cleanName) {
-        await supabase.from('classes').delete().eq('class_name', cleanName)
-      }
+      setClasses(prev => prev.filter(
+        (c: any) => c.id !== classId && (c.class_name || '').trim().toLowerCase() !== cleanName.toLowerCase()
+      ))
     } catch (err: any) {
       console.error('❌ [CLASS MASTER DELETE ERROR]:', err)
-      const errorText = err?.message || err?.error_description || (typeof err === 'string' ? err : 'Unknown error')
-      console.warn('Class deletion sync note:', errorText)
+      alert(`Could not delete class: ${err?.message || 'Unknown error'}`)
     }
   }
 
-  // Re-read attendance from the database. Used to undo an optimistic update
-  // when the write turns out to have failed.
+  // Re-read attendance from the database so UI always reflects persisted backend state.
   const refreshAttendanceFromDb = async () => {
     try {
       const supabase = createClient()
-      const { data } = await supabase.from('attendance').select('*')
+      const { data, error } = await fetchAllTableRows(supabase, 'attendance', 'date', false)
+      if (error) throw error
       if (data) {
-        const normalized = data.map((row: any) => {
-          let st = (row.status || '').toLowerCase()
-          if (st === 'late') {
-            if (row.leave_reason === 'Leave' || row.remarks?.toLowerCase().includes('leave')) {
-              st = 'leave'
-            } else if (row.leave_reason === 'Half Day' || row.remarks?.toLowerCase().includes('half')) {
-              st = 'halfday'
-            }
-          }
-          return { ...row, status: st }
-        })
-        setAttendance(normalized)
+        setAttendance(data.map(normalizeAttendanceRow))
       }
     } catch (err) {
       console.error('❌ [ATTENDANCE REFRESH ERROR]:', err)
     }
   }
 
-  // Mark Attendance
+  // Mark Attendance (strictly backend-confirmed: UI updates from real Supabase response)
   const handleMarkAttendance = async (
     studentId: string,
     targetDate: string,
@@ -3145,131 +3071,126 @@ Management Phulwari Mother and Child Activity Centre`
     className: string = 'General',
     classTime: string = 'General',
     reason: string = ''
-  ) => {
+  ): Promise<boolean> => {
+    const cleanDate = String(targetDate || '').slice(0, 10)
     const targetStudent = students.find(s => s.id === studentId || s.admission_id === studentId)
+    const resolvedStudentId = targetStudent?.id || studentId
+    const norm = (s: any) => (s || '').toString().trim().toLowerCase()
 
-    // Find previous status of this student's attendance strictly on this date/class/time slot
-    const norm = (s: any) => (s || '').toString().trim().toLowerCase();
     const prevAtt = attendance.find(
-      a => a.student_id === studentId && 
-           a.date === targetDate && 
-           norm(a.class_name) === norm(className) && 
+      a => a.student_id === resolvedStudentId &&
+           String(a.date || '').slice(0, 10) === cleanDate &&
+           norm(a.class_name) === norm(className) &&
            norm(a.class_time) === norm(classTime)
     ) || attendance.find(
-      a => a.student_id === studentId && 
-           a.date === targetDate && 
+      a => a.student_id === resolvedStudentId &&
+           String(a.date || '').slice(0, 10) === cleanDate &&
            norm(a.class_name) === norm(className)
-    );
+    ) || (norm(className) === 'general'
+      ? attendance.find(a => a.student_id === resolvedStudentId && String(a.date || '').slice(0, 10) === cleanDate)
+      : undefined)
     const prevStatus = prevAtt?.status || null
 
-    // Both present and absent count as a consumed class session
-    const isCountedStatus = (s: string | null) => s === 'present' || s === 'absent' || s === 'halfday';
-    const isNewCounted = isCountedStatus(status);
-    const isPrevCounted = isCountedStatus(prevStatus);
+    // Both present, absent, and halfday count as a consumed class session
+    const isCountedStatus = (s: string | null) => s === 'present' || s === 'absent' || s === 'halfday'
+    const isNewCounted = isCountedStatus(status)
+    const isPrevCounted = isCountedStatus(prevStatus)
 
-    let consumedDiff = 0;
+    let consumedDiff = 0
     if (isNewCounted && !isPrevCounted) {
-      consumedDiff = 1;
+      consumedDiff = 1
     } else if (!isNewCounted && isPrevCounted) {
-      consumedDiff = -1;
+      consumedDiff = -1
     }
 
     const isMatchingEntry = (a: any) => {
-      if (a.student_id !== studentId || a.date !== targetDate) return false;
-      if (prevAtt?.id && a.id === prevAtt.id) return true;
-      return norm(a.class_name) === norm(className) && (norm(a.class_time) === norm(classTime) || (!classTime && !a.class_time));
-    };
+      if (a.student_id !== resolvedStudentId || String(a.date || '').slice(0, 10) !== cleanDate) return false
+      if (prevAtt?.id && a.id === prevAtt.id) return true
+      return norm(a.class_name) === norm(className) && (norm(a.class_time) === norm(classTime) || (!classTime && !a.class_time))
+    }
 
     const supabase = createClient()
 
     if (status === 'unmarked') {
-      // Optimistic local state update
-      setAttendance(prev => prev.filter(a => !isMatchingEntry(a)))
-
-      if (consumedDiff !== 0 && targetStudent) {
-        const currentConsumed = Number(targetStudent.classes_consumed || 0)
-        // Preserve carried over renewal balance (do not clamp to 0)
-        const newConsumed = currentConsumed + consumedDiff
-        setStudents(prev => prev.map(s => s.id === targetStudent.id ? { ...s, classes_consumed: newConsumed } : s))
-        try {
-          await supabase.from('students').update({ classes_consumed: newConsumed }).eq('id', targetStudent.id)
-        } catch (_) {}
-      }
-
       try {
-        let q = supabase.from('attendance').delete()
         if (prevAtt?.id) {
-          const { error } = await q.eq('id', prevAtt.id)
+          const { error } = await supabase.from('attendance').delete().eq('id', prevAtt.id)
           if (error) throw error
         } else {
-          const { error } = await q
-            .eq('student_id', studentId)
-            .eq('date', targetDate)
+          const { error } = await supabase
+            .from('attendance')
+            .delete()
+            .eq('student_id', resolvedStudentId)
+            .eq('date', cleanDate)
             .eq('class_name', className)
             .eq('class_time', classTime)
           if (error) throw error
         }
-      } catch (err) {
-        console.error('❌ [ATTENDANCE DELETE ERROR]:', err)
-        await refreshAttendanceFromDb()
-      }
-      return
-    }
 
-    setAttendance(prev => {
-      const filtered = prev.filter(a => !isMatchingEntry(a))
-      const newEntry = {
-        id: prevAtt?.id || undefined,
-        student_id: studentId,
-        date: targetDate,
-        status: status,
-        class_name: className,
-        class_time: classTime,
-        remarks: status === 'leave' ? `Leave: ${reason || 'Leave'}` : status === 'holiday' ? `Holiday: ${reason || 'Holiday'}` : `Marked ${status} for ${className} on ${targetDate}`,
-        leave_reason: status === 'leave' ? (reason || 'Leave') : (status === 'halfday' ? 'Half Day' : null),
-        holiday_reason: status === 'holiday' ? reason : null,
-        students: targetStudent ? {
-          full_name: targetStudent.full_name,
-          admission_id: targetStudent.admission_id,
-          class_name: targetStudent.class_name,
-          section_name: targetStudent.section_name
-        } : null
-      }
-      return [newEntry, ...filtered]
-    })
-
-    if (consumedDiff !== 0 && targetStudent) {
-      const currentConsumed = Number(targetStudent.classes_consumed || 0)
-      // Preserve carried over renewal balance (do not clamp to 0)
-      const newConsumed = currentConsumed + consumedDiff
-
-      // Update student local state optimistically
-      setStudents(prev => prev.map(s => s.id === targetStudent.id ? { ...s, classes_consumed: newConsumed } : s))
-
-      // Persist to database students table
-      ;(async () => {
-        try {
-          const { error: studentErr } = await supabase
+        if (consumedDiff !== 0 && targetStudent) {
+          const newConsumed = Number(targetStudent.classes_consumed || 0) + consumedDiff
+          const { error: stErr } = await supabase
             .from('students')
             .update({ classes_consumed: newConsumed })
             .eq('id', targetStudent.id)
-          if (studentErr) {
-            console.error('Failed to sync classes_consumed:', studentErr.message)
+          if (stErr) {
+            console.error('Failed to sync classes_consumed:', stErr.message)
+          } else {
+            setStudents(prev => prev.map(s => s.id === targetStudent.id ? { ...s, classes_consumed: newConsumed } : s))
           }
-        } catch (e) {
-          console.error(e)
         }
-      })()
+
+        setAttendance(prev => prev.filter(a => !isMatchingEntry(a)))
+        return true
+      } catch (err: any) {
+        console.error('❌ [ATTENDANCE DELETE ERROR]:', err)
+        alert(`Attendance could not be removed from the database: ${err?.message || 'Unknown error'}`)
+        await refreshAttendanceFromDb()
+        return false
+      }
     }
 
     // Map status for Postgres check constraint: ('present', 'absent', 'late', 'holiday')
     const dbStatus = (status === 'leave' || status === 'halfday') ? 'late' : status
     const dbLeaveReason = status === 'leave' ? (reason || 'Leave') : (status === 'halfday' ? 'Half Day' : null)
-    const dbRemarks = status === 'leave' ? `Leave: ${reason || 'Leave'}` : status === 'halfday' ? 'Half Day' : status === 'holiday' ? `Holiday: ${reason || 'Holiday'}` : `Marked on ${targetDate}`
+    const dbHolidayReason = status === 'holiday' ? (reason || 'Holiday') : null
+    const dbRemarks = status === 'leave'
+      ? `Leave: ${reason || 'Leave'}`
+      : status === 'halfday'
+        ? 'Half Day'
+        : status === 'holiday'
+          ? `Holiday: ${reason || 'Holiday'}`
+          : `Marked ${status} for ${className} on ${cleanDate}`
 
     try {
-      if (prevAtt?.id) {
-        const { data: updatedRows, error } = await supabase
+      let existingId = prevAtt?.id
+      if (!existingId) {
+        const { data: exactRows, error: findErr } = await supabase
+          .from('attendance')
+          .select('id')
+          .eq('student_id', resolvedStudentId)
+          .eq('date', cleanDate)
+          .eq('class_name', className)
+          .eq('class_time', classTime)
+          .limit(1)
+        if (findErr) throw findErr
+        existingId = exactRows?.[0]?.id
+
+        // Fallback if Calendar ("General") marks a date that already has a row (e.g. NULL class_name or unique(student_id, date))
+        if (!existingId && norm(className) === 'general') {
+          const { data: dateRows } = await supabase
+            .from('attendance')
+            .select('id')
+            .eq('student_id', resolvedStudentId)
+            .eq('date', cleanDate)
+            .limit(1)
+          existingId = dateRows?.[0]?.id
+        }
+      }
+
+      let savedRow: any = null
+      if (existingId) {
+        const { data: updatedRow, error } = await supabase
           .from('attendance')
           .update({
             status: dbStatus,
@@ -3277,42 +3198,105 @@ Management Phulwari Mother and Child Activity Centre`
             class_time: classTime,
             remarks: dbRemarks,
             leave_reason: dbLeaveReason,
-            holiday_reason: status === 'holiday' ? reason : null
+            holiday_reason: dbHolidayReason
           })
-          .eq('id', prevAtt.id)
-          .select('id')
-        if (error && !error.message?.includes('204')) throw error
+          .eq('id', existingId)
+          .select('*')
+          .single()
+        if (error) throw error
+        savedRow = updatedRow
       } else {
-        const { data: upsertedRows, error } = await supabase
+        const insertPayload = {
+          student_id: resolvedStudentId,
+          date: cleanDate,
+          status: dbStatus,
+          class_name: className,
+          class_time: classTime,
+          remarks: dbRemarks,
+          leave_reason: dbLeaveReason,
+          holiday_reason: dbHolidayReason
+        }
+        const { data: insertedRow, error } = await supabase
           .from('attendance')
-          .upsert(
-            [
-              {
-                student_id: studentId,
-                date: targetDate,
+          .insert([insertPayload])
+          .select('*')
+          .single()
+
+        if (error) {
+          // Handle duplicate key (23505) if an older row exists for this student+date under a different class_name/NULL
+          if (error.code === '23505') {
+            const { data: conflictRows, error: conflictFindErr } = await supabase
+              .from('attendance')
+              .select('id')
+              .eq('student_id', resolvedStudentId)
+              .eq('date', cleanDate)
+              .limit(1)
+            if (conflictFindErr || !conflictRows?.[0]?.id) throw error
+            existingId = conflictRows[0].id
+            const { data: updatedRow, error: updErr } = await supabase
+              .from('attendance')
+              .update({
                 status: dbStatus,
                 class_name: className,
                 class_time: classTime,
                 remarks: dbRemarks,
                 leave_reason: dbLeaveReason,
-                holiday_reason: status === 'holiday' ? reason : null
-              }
-            ],
-            { onConflict: 'student_id,date,class_name,class_time' }
-          )
-          .select('id')
-        if (error && !error.message?.includes('204')) throw error
+                holiday_reason: dbHolidayReason
+              })
+              .eq('id', existingId)
+              .select('*')
+              .single()
+            if (updErr) throw updErr
+            savedRow = updatedRow
+          } else {
+            throw error
+          }
+        } else {
+          savedRow = insertedRow
+        }
       }
+
+      if (consumedDiff !== 0 && targetStudent) {
+        const newConsumed = Number(targetStudent.classes_consumed || 0) + consumedDiff
+        const { error: studentErr } = await supabase
+          .from('students')
+          .update({ classes_consumed: newConsumed })
+          .eq('id', targetStudent.id)
+        if (studentErr) {
+          console.error('Failed to sync classes_consumed:', studentErr.message)
+        } else {
+          setStudents(prev => prev.map(s => s.id === targetStudent.id ? { ...s, classes_consumed: newConsumed } : s))
+        }
+      }
+
+      const normalizedSaved = normalizeAttendanceRow({
+        ...(savedRow || {
+          id: existingId,
+          student_id: resolvedStudentId,
+          date: cleanDate,
+          status: dbStatus,
+          class_name: className,
+          class_time: classTime,
+          remarks: dbRemarks,
+          leave_reason: dbLeaveReason,
+          holiday_reason: dbHolidayReason
+        }),
+        students: targetStudent ? {
+          full_name: targetStudent.full_name,
+          admission_id: targetStudent.admission_id,
+          class_name: targetStudent.class_name,
+          section_name: targetStudent.section_name
+        } : null
+      })
+
+      setAttendance(prev => [normalizedSaved, ...prev.filter(a => !isMatchingEntry(a) && a.id !== normalizedSaved.id)])
+      return true
     } catch (err: any) {
-      console.error('❌ [ATTENDANCE UPSERT ERROR]:', err)
-      const msg = err?.message || JSON.stringify(err) || ''
-      if (!msg.includes('204')) {
-        alert(
-          `Attendance could not be saved to the database: ${msg}. Please check your connection and mark it again.`
-        )
-        // Roll back to what the database actually holds.
-        await refreshAttendanceFromDb()
-      }
+      console.error('❌ [ATTENDANCE SAVE ERROR]:', err)
+      const msg = err?.message || JSON.stringify(err) || 'Unknown error'
+      alert(`Attendance could not be saved to the database: ${msg}`)
+      await refreshAttendanceFromDb()
+      return false
     }
   }
 
@@ -3793,7 +3777,7 @@ Management Phulwari Mother and Child Activity Centre`
     const dateStr = `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`
     
     const dayRecords = attendance.filter(a => {
-      if (a.date !== dateStr) return false
+      if (String(a.date || '').slice(0, 10) !== dateStr) return false
       if (selectedBatchId === 'All') return true
       return filteredStudentIds.has(a.student_id) || filteredAdmissionIds.has(a.students?.admission_id)
     })
@@ -5644,9 +5628,12 @@ Management Phulwari Mother and Child Activity Centre`
 
             <div className="space-y-3 pt-2">
               {(() => {
+                const findDayAtt = (st: any) =>
+                  attendance.find(att => String(att.date || '').slice(0, 10) === selectedCalendarDate && (att.student_id === st.id || att.students?.admission_id === st.admission_id))
+
                 const sortedList = [...filteredStudents].sort((a, b) => {
-                  const aRec = attendance.find(att => att.date === selectedCalendarDate && (att.student_id === a.id || att.students?.admission_id === a.admission_id))
-                  const bRec = attendance.find(att => att.date === selectedCalendarDate && (att.student_id === b.id || att.students?.admission_id === b.admission_id))
+                  const aRec = findDayAtt(a)
+                  const bRec = findDayAtt(b)
                   
                   const getRank = (rec: any) => {
                     if (!rec) return 0
@@ -5657,7 +5644,7 @@ Management Phulwari Mother and Child Activity Centre`
                 })
 
                 return sortedList.map((st) => {
-                  const attRecord = attendance.find(a => a.date === selectedCalendarDate && (a.student_id === st.id || a.students?.admission_id === st.admission_id))
+                  const attRecord = findDayAtt(st)
                   const currentStatus = attRecord?.status || 'unmarked'
 
                   return (
@@ -5684,7 +5671,7 @@ Management Phulwari Mother and Child Activity Centre`
                       <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200/50 dark:border-slate-800/50 self-start sm:self-auto">
                         {/* P Button */}
                         <button
-                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'present' ? 'unmarked' : 'present')}
+                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'present' ? 'unmarked' : 'present', attRecord?.class_name || 'General', attRecord?.class_time || 'General')}
                           className={`w-7 h-7 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center justify-center ${
                             currentStatus === 'present' ? 'bg-emerald-600 text-white' : 'text-emerald-600 hover:bg-emerald-500/10'
                           }`}
@@ -5693,7 +5680,7 @@ Management Phulwari Mother and Child Activity Centre`
 
                         {/* A Button */}
                         <button
-                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'absent' ? 'unmarked' : 'absent')}
+                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'absent' ? 'unmarked' : 'absent', attRecord?.class_name || 'General', attRecord?.class_time || 'General')}
                           className={`w-7 h-7 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center justify-center ${
                             currentStatus === 'absent' ? 'bg-rose-600 text-white' : 'text-rose-600 hover:bg-rose-500/10'
                           }`}
@@ -5702,7 +5689,7 @@ Management Phulwari Mother and Child Activity Centre`
 
                         {/* HD Button */}
                         <button
-                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'halfday' ? 'unmarked' : 'halfday')}
+                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'halfday' ? 'unmarked' : 'halfday', attRecord?.class_name || 'General', attRecord?.class_time || 'General')}
                           className={`w-7 h-7 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center justify-center ${
                             currentStatus === 'halfday' ? 'bg-amber-500 text-white' : 'text-amber-505 hover:bg-amber-500/10'
                           }`}
@@ -5711,7 +5698,7 @@ Management Phulwari Mother and Child Activity Centre`
 
                         {/* L Button */}
                         <button
-                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'leave' ? 'unmarked' : 'leave', 'General', 'General', 'Leave')}
+                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'leave' ? 'unmarked' : 'leave', attRecord?.class_name || 'General', attRecord?.class_time || 'General', 'Leave')}
                           className={`w-7 h-7 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center justify-center ${
                             currentStatus === 'leave' ? 'bg-blue-600 text-white' : 'text-blue-605 hover:bg-blue-500/10'
                           }`}
@@ -5720,7 +5707,7 @@ Management Phulwari Mother and Child Activity Centre`
 
                         {/* H Button */}
                         <button
-                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'holiday' ? 'unmarked' : 'holiday', 'General', 'General', 'Holiday')}
+                          onClick={() => handleMarkAttendance(st.id, selectedCalendarDate, currentStatus === 'holiday' ? 'unmarked' : 'holiday', attRecord?.class_name || 'General', attRecord?.class_time || 'General', 'Holiday')}
                           className={`w-7 h-7 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center justify-center ${
                             currentStatus === 'holiday' ? 'bg-purple-600 text-white' : 'text-purple-655 hover:bg-purple-500/10'
                           }`}

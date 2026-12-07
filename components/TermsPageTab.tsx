@@ -301,12 +301,6 @@ export default function TermsPageTab() {
 
   const fetchTermsConfig = async () => {
     try {
-      // First read local storage for immediate offline-safe hydration
-      const cached = localStorage.getItem('phulwari_terms_config')
-      if (cached) {
-        try { setConfig(JSON.parse(cached)) } catch (_) {}
-      }
-
       const { data, error } = await supabase
         .from('terms_page_config')
         .select('*')
@@ -320,27 +314,18 @@ export default function TermsPageTab() {
             .upsert(DEFAULT_TERMS_DATA)
             .select()
             .single()
-          if (seeded) {
-            setConfig(seeded)
-            try { localStorage.setItem('phulwari_terms_config', JSON.stringify(seeded)) } catch (_) {}
-          }
-        } else if (!cached) {
+          if (seeded) setConfig(seeded)
+        } else {
+          console.error('Error loading Terms config:', error.message)
           setConfig(DEFAULT_TERMS_DATA)
         }
       } else if (data) {
         const highlightColor = data.contact_info?.title_highlight_color || data.title_highlight_color || '#FF4D8D'
-        const enriched = { ...data, title_highlight_color: highlightColor }
-        setConfig(enriched)
-        try { localStorage.setItem('phulwari_terms_config', JSON.stringify(enriched)) } catch (_) {}
+        setConfig({ ...data, title_highlight_color: highlightColor })
       }
     } catch (err) {
       console.error('Error loading Terms config:', err)
-      const cached = localStorage.getItem('phulwari_terms_config')
-      if (cached) {
-        try { setConfig(JSON.parse(cached)) } catch (_) {}
-      } else {
-        setConfig(DEFAULT_TERMS_DATA)
-      }
+      setConfig(DEFAULT_TERMS_DATA)
     } finally {
       setLoading(false)
     }
@@ -376,23 +361,18 @@ export default function TermsPageTab() {
         updated_at: new Date().toISOString()
       }
 
-      // Always save to localStorage first
-      try { localStorage.setItem('phulwari_terms_config', JSON.stringify(payload)) } catch (_) {}
-
       const { error } = await supabase
         .from('terms_page_config')
         .upsert(payload)
 
-      if (error) {
-        console.warn('Database save warning (saved locally):', error.message)
-      }
+      if (error) throw error
       setMessage('Terms & Conditions page saved and published successfully!')
       if (iframeRef.current) {
         iframeRef.current.src = getRefreshedUrl(previewUrl)
       }
       setTimeout(() => setMessage(''), 3500)
     } catch (err: any) {
-      setMessage(`Saved locally! Notice: ${err.message}`)
+      setMessage(`Error saving Terms & Conditions: ${err.message}`)
     } finally {
       setSaving(false)
     }
