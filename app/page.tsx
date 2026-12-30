@@ -2305,11 +2305,16 @@ export default function AdminDashboardPage() {
       updates = { additional_batches: extras }
     }
 
-    try {
-      const dbUpdates = { ...updates };
-      if (dbUpdates.batch_id && (dbUpdates.batch_id === '00000000-0000-0000-0000-000000000000' || dbUpdates.batch_id === '11111111-1111-1111-1111-111111111111' || !batches.some(b => b.id === dbUpdates.batch_id))) {
-        dbUpdates.batch_id = null;
-      }
+   try {
+  const dbUpdates = { ...updates };
+
+  // batch_name is derived from the batches table and is not a column
+  // in the students table. Keep it in local state, but never send it to Supabase.
+  delete dbUpdates.batch_name;
+
+  if (dbUpdates.batch_id && (dbUpdates.batch_id === '00000000-0000-0000-0000-000000000000' || dbUpdates.batch_id === '11111111-1111-1111-1111-111111111111' || !batches.some(b => b.id === dbUpdates.batch_id))) {
+    dbUpdates.batch_id = null;
+  }
       let { error } = await supabase.from('students').update(dbUpdates).eq('id', studentId)
       if (error && (error.code === '23503' || error.message?.includes('students_batch_id_fkey') || error.message?.includes('foreign key constraint'))) {
         console.warn('⚠️ Batch update FK violation, retrying with batch_id = null...');
