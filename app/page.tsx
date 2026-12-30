@@ -2236,6 +2236,8 @@ export default function AdminDashboardPage() {
       updates = {
         batch_id: batch.id,
         batch_name: batch.batch_name,
+        custom_days: '',
+        preferred_time_slot: '',
         classes_total: batch.classes_total || student.classes_total || 12,
         validity_end_date: new Date(new Date(changeDate).getTime() + (batch.validity_days || 30) * 86400000).toISOString().split('T')[0],
         batch_history: history
