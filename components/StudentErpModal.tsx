@@ -864,6 +864,293 @@ export default function StudentErpModal({
     }
   }
 
+  // ─── Monthly Attendance PDF Export ─────────────────────────────
+  const exportMonthlyAttendancePDF = () => {
+    const monthName = new Date(calYear, calMonth).toLocaleDateString(
+      'en-IN',
+      { month: 'long', year: 'numeric' }
+    )
+
+    const studentAtts = attendance.filter(a => {
+      if (
+        a.student_id !== student.id &&
+        a.students?.admission_id !== student.admission_id
+      ) return false
+
+      const [year, month] = a.date.split('-').map(Number)
+
+      return year === calYear && month === calMonth + 1
+    })
+
+    const statusLabels: Record<string, string> = {
+      present: 'Present',
+      absent: 'Absent',
+      halfday: 'Half Day',
+      leave: 'Leave',
+      holiday: 'Holiday'
+    }
+
+    const counts = {
+      present: 0,
+      absent: 0,
+      halfday: 0,
+      leave: 0,
+      holiday: 0
+    }
+
+    studentAtts.forEach(a => {
+      if (a.status in counts) {
+        counts[a.status as keyof typeof counts]++
+      }
+    })
+
+    const sortedAtts = [...studentAtts].sort((a, b) =>
+      a.date.localeCompare(b.date)
+    )
+
+    const escapeHTML = (value: any) =>
+      String(value ?? '-').replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[char] || char))
+
+    const safeName = (student.full_name || 'Student')
+      .replace(/[^a-z0-9]/gi, '_')
+
+    const rows = sortedAtts.map(a => {
+      const date = new Date(a.date + 'T00:00:00')
+
+      const remarks =
+        a.leave_reason ||
+        a.holiday_reason ||
+        a.remarks ||
+        '-'
+
+      return `
+        <tr>
+          <td>${date.toLocaleDateString('en-IN')}</td>
+          <td>${date.toLocaleDateString('en-IN', {
+            weekday: 'long'
+          })}</td>
+          <td>${escapeHTML(statusLabels[a.status] || a.status)}</td>
+          <td>${escapeHTML(remarks)}</td>
+        </tr>
+      `
+    }).join('')
+
+    const printWindow = window.open('', '_blank', 'width=900,height=1100')
+
+    if (!printWindow) {
+      alert('Please allow pop-ups to export the attendance PDF.')
+      return
+    }
+
+    printWindow.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>${escapeHTML(safeName)}_Attendance_${escapeHTML(monthName)}</title>
+
+        <style>
+          * {
+            box-sizing: border-box;
+          }
+
+          body {
+            font-family: Arial, sans-serif;
+            padding: 25px;
+            color: #1e293b;
+          }
+
+          .header {
+            text-align: center;
+            border-bottom: 3px solid #2563eb;
+            padding-bottom: 15px;
+            margin-bottom: 20px;
+          }
+
+          .header h2 {
+            color: #1e40af;
+            margin-bottom: 5px;
+          }
+
+          .subtitle {
+            color: #64748b;
+            font-size: 12px;
+          }
+
+          .details {
+            line-height: 2;
+            margin-bottom: 20px;
+            padding: 15px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+          }
+
+          .summary {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 8px;
+            margin: 15px 0 25px;
+          }
+
+          .card {
+            border: 1px solid #ddd;
+            padding: 12px 5px;
+            text-align: center;
+            border-radius: 8px;
+          }
+
+          .card strong {
+            display: block;
+            font-size: 22px;
+            margin-top: 5px;
+          }
+
+          .present { color: #059669; }
+          .absent { color: #e11d48; }
+          .halfday { color: #d97706; }
+          .leave { color: #2563eb; }
+          .holiday { color: #9333ea; }
+
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+          }
+
+          th {
+            background: #2563eb;
+            color: white;
+            padding: 10px;
+            text-align: left;
+          }
+
+          td {
+            border: 1px solid #e2e8f0;
+            padding: 9px;
+            font-size: 12px;
+          }
+
+          tr:nth-child(even) {
+            background: #f8fafc;
+          }
+
+          .footer {
+            margin-top: 25px;
+            padding-top: 12px;
+            border-top: 1px solid #ddd;
+            font-size: 10px;
+            color: #64748b;
+            text-align: center;
+          }
+
+          @media print {
+            @page {
+              size: A4;
+              margin: 12mm;
+            }
+
+            body {
+              padding: 0;
+            }
+
+            .summary {
+              break-inside: avoid;
+            }
+          }
+        </style>
+      </head>
+
+      <body>
+
+        <div class="header">
+          <h2>PHULWARI</h2>
+          <div class="subtitle">
+            Mother & Child Activity Centre
+          </div>
+          <h3>MONTHLY ATTENDANCE REPORT</h3>
+          <div class="subtitle">${escapeHTML(monthName)}</div>
+        </div>
+
+        <div class="details">
+          <b>Student Name:</b> ${escapeHTML(student.full_name)}<br>
+          <b>Admission ID:</b> ${escapeHTML(student.admission_id)}<br>
+          <b>Report Month:</b> ${escapeHTML(monthName)}
+        </div>
+
+        <h3>Monthly Attendance Summary</h3>
+
+        <div class="summary">
+          <div class="card present">
+            Present
+            <strong>${counts.present}</strong>
+          </div>
+
+          <div class="card absent">
+            Absent
+            <strong>${counts.absent}</strong>
+          </div>
+
+          <div class="card halfday">
+            Half Day
+            <strong>${counts.halfday}</strong>
+          </div>
+
+          <div class="card leave">
+            Leave
+            <strong>${counts.leave}</strong>
+          </div>
+
+          <div class="card holiday">
+            Holiday
+            <strong>${counts.holiday}</strong>
+          </div>
+        </div>
+
+        <h3>Date-wise Attendance Details</h3>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Day</th>
+              <th>Status</th>
+              <th>Remarks</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${rows || `
+              <tr>
+                <td colspan="4" style="text-align:center">
+                  No attendance records found for this month.
+                </td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+
+        <div class="footer">
+          Generated via Phulwari ERP | Computer Generated Attendance Report
+        </div>
+
+      </body>
+      </html>
+    `)
+
+    printWindow.document.close()
+    printWindow.focus()
+
+    printWindow.onload = () => {
+      printWindow.print()
+    }
+  }
+
   if (!isOpen || !student) return null
 
   const inputCls = `w-full border rounded-xl px-3 py-2 font-semibold outline-none text-xs ${
@@ -1714,36 +2001,45 @@ export default function StudentErpModal({
               <span className="font-extrabold text-sm text-slate-700 dark:text-slate-350">
                 📅 {new Date(calYear, calMonth).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}
               </span>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    setCalMonth(prev => {
-                      if (prev === 0) {
-                        setCalYear(y => y - 1)
-                        return 11
-                      }
-                      return prev - 1
-                    })
-                  }}
-                  className="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 font-bold"
-                >
-                  ◀ Prev
-                </button>
-                <button
-                  onClick={() => {
-                    setCalMonth(prev => {
-                      if (prev === 11) {
-                        setCalYear(y => y + 1)
-                        return 0
-                      }
-                      return prev + 1
-                    })
-                  }}
-                  className="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 font-bold"
-                >
-                  Next ▶
-                </button>
-              </div>
+             <div className="flex gap-2 items-center flex-wrap">
+  <button
+    onClick={() => {
+      setCalMonth(prev => {
+        if (prev === 0) {
+          setCalYear(y => y - 1)
+          return 11
+        }
+        return prev - 1
+      })
+    }}
+    className="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 font-bold"
+  >
+    ◀ Prev
+  </button>
+
+  <button
+    onClick={() => {
+      setCalMonth(prev => {
+        if (prev === 11) {
+          setCalYear(y => y + 1)
+          return 0
+        }
+        return prev + 1
+      })
+    }}
+    className="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 font-bold"
+  >
+    Next ▶
+  </button>
+
+  <button
+    onClick={() => handleExportAttendancePDF(student, attendance, calYear, calMonth)}
+    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold flex items-center gap-1"
+    title="Export this month's attendance as PDF"
+  >
+    <Download className="w-3 h-3" /> PDF
+  </button>
+</div>
             </div>
 
             {/* Calendar grid */}
