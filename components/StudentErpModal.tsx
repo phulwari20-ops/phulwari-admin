@@ -2033,7 +2033,7 @@ export default function StudentErpModal({
   </button>
 
   <button
-    onClick={() => handleExportAttendancePDF(student, attendance, calYear, calMonth)}
+onClick={exportMonthlyAttendancePDF}
     className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold flex items-center gap-1"
     title="Export this month's attendance as PDF"
   >
