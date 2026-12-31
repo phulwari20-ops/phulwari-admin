@@ -73,17 +73,11 @@ export function subscribeWithFallback(options: RealtimeFallbackOptions): Realtim
     }
   };
 
-  const scheduleRealtimeReconnect = () => {
-    if (isUnmounted || isRealtimeConnected || reconnectTimer) return;
-    reconnectAttempts++;
-    const delay = Math.min(60000, 10000 * Math.pow(1.5, reconnectAttempts - 1));
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      if (!isUnmounted && !isRealtimeConnected) {
-        initChannel();
-      }
-    }, delay);
-  };
+const scheduleRealtimeReconnect = () => {
+  // Do not repeatedly retry failed WebSocket connections.
+  // HTTPS polling will keep the data updated.
+  return;
+};
 
   const initChannel = () => {
     if (isUnmounted) return;
