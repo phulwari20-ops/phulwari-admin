@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseUrl, getSupabaseKey } from '@/lib/supabase/env';
+import { gzipSync } from 'zlib';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,6 +72,24 @@ async function handleProxy(req: NextRequest) {
       respHeaders.delete('content-type');
       respHeaders.delete('content-length');
       return new Response(null, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: respHeaders,
+      });
+    }
+
+     // Supabase sends gzip, but fetch() decompresses it. Returning the plain
+    // string ships the full uncompressed body to Vercel's CDN, and Fast Origin
+    // Transfer bills those bytes. Re-compress before returning.
+    const acceptsGzip = (req.headers.get('accept-encoding') || '').includes('gzip');
+    const rawBody = Buffer.from(respText, 'utf8');
+
+    if (acceptsGzip && rawBody.byteLength > 1024) {
+      const gzipped = gzipSync(rawBody);
+      respHeaders.set('Content-Encoding', 'gzip');
+      respHeaders.set('Content-Length', String(gzipped.byteLength));
+      respHeaders.set('Vary', 'Accept-Encoding');
+      return new Response(gzipped, {
         status: response.status,
         statusText: response.statusText,
         headers: respHeaders,
