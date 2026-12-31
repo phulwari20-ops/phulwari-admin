@@ -1232,9 +1232,14 @@ export default function AdminDashboardPage() {
   }
 
   // Refresh backend data whenever switching tabs so UI stays in sync with Supabase
-  useEffect(() => {
-    if (activeTab === 'enquiries') {
-      fetchEnquiries(true)
+ useEffect(() => {
+  if (activeTab === 'gallery') {
+    fetchAdminGallery()
+    return
+  }
+
+  if (activeTab === 'enquiries') {
+    fetchEnquiries(true)
     } else if (
       ['dashboard', 'students', 'student_list', 'deactivated', 'attendance', 'calendar', 'fees', 'fee_alerts', 'renewal_alerts', 'financial', 'teachers', 'batches', 'bookings', 'announcements', 'birthdays', 'packages', 'banners', 'activities'].includes(activeTab)
     ) {
@@ -1433,9 +1438,7 @@ export default function AdminDashboardPage() {
         setActivityPages(activityPagesRes.data)
       }
 
-      // Non-blocking parallel background sync for gallery and leads
-      fetchAdminGallery().catch(() => {})
-      fetchEnquiries(force).catch(() => {})
+      // Gallery and enquiries are loaded separately when needed.
     } catch (err) {
       console.error('❌ [PARALLEL LOAD ERROR]:', err)
     } finally {
