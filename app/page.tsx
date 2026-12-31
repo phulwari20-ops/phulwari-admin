@@ -1096,7 +1096,7 @@ export default function AdminDashboardPage() {
       event: 'INSERT',
       onDataChange: handleNewEnquiry,
       pollFn: () => fetchEnquiries(true),
-      pollIntervalMs: 10000,
+      pollIntervalMs: 60000,
     })
 
     const bookingsSubHandle = subscribeWithFallback({
