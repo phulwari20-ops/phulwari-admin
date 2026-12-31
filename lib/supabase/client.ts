@@ -1,8 +1,28 @@
 import { createBrowserClient } from '@supabase/ssr'
 import { getSupabaseKey, getSupabaseUrl } from './env'
 
-let directFetchFailedRecently = false;
+type DirectMode = 'unknown' | 'direct' | 'proxy';
+let directMode: DirectMode = 'unknown';
+let probeInFlight: Promise<void> | null = null;
 
+// One cheap reachability probe per session, with a hard 3s cap.
+// AbortController is used instead of AbortSignal.timeout for older browsers.
+async function probeDirectReachability(): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${getSupabaseUrl().replace(/\/+$/, '')}/rest/v1/`, {
+      method: 'HEAD',
+      headers: { apikey: getSupabaseKey() },
+      signal: controller.signal,
+    });
+    directMode = res.status < 500 ? 'direct' : 'proxy';
+  } catch {
+    directMode = 'proxy';
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function createResilientFetch() {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
@@ -29,16 +49,26 @@ function createResilientFetch() {
       });
     };
 
-    // On restricted networks (such as Maya OS / Linux with NIC DNS 164.100.3.1),
+        // On restricted networks (such as Maya OS / Linux with NIC DNS 164.100.3.1),
     // direct connection to *.supabase.co fails with net::ERR_SSL_PROTOCOL_ERROR.
-    // Always routing through /api/supabase-proxy guarantees the browser never connects
-    // directly to *.supabase.co.
-    try {
-      return await forwardToProxy();
-    } catch (proxyErr) {
-      console.warn('Proxy fetch warning, trying direct fetch as fallback:', proxyErr);
-      return await fetch(input, init);
+    // Probe once per session: go direct where possible (keeps Supabase traffic off
+    // Vercel Compute), and fall back to /api/supabase-proxy where it isn't.
+     if (directMode === 'unknown') {
+      probeInFlight = probeInFlight || probeDirectReachability();
+      await probeInFlight;
     }
+
+    if (directMode === 'direct') {
+      try {
+        return await fetch(input, init);
+      } catch (directErr) {
+        console.warn('Direct Supabase fetch failed mid-session, switching to proxy:', directErr);
+        directMode = 'proxy';
+        return await forwardToProxy();
+      }
+    }
+
+    return await forwardToProxy();
   };
 }
 
